@@ -1,0 +1,84 @@
+{
+  "name": "Gleb",
+  "update_repo": "gleb1707/jarvis",
+  "ollama_url": "http://localhost:11434",
+  "model": "qwen3-vl:8b-instruct",
+  "vision_model": "",
+  "keep_alive": "60m",
+  "context": 8192,
+  "screen_max_px": 1600,
+
+  "voice": "en-GB-RyanNeural",
+  "language": "en",
+  "whisper_model": "small",
+  "wake_sensitivity": 0.5,
+  "mic_threshold": 0.012,
+  "silence_seconds": 0.9,
+  "follow_up_seconds": 5,
+  "beep": true,
+
+  "server_port": 8765,
+  "announce_plan": true,
+  "auto_plan_at": "22:30",
+  "search_url": "https://www.google.com/search?q=",
+
+  "sites": {
+    "youtube": "https://www.youtube.com",
+    "codeforces": "https://codeforces.com",
+    "atcoder": "https://atcoder.jp",
+    "usaco guide": "https://usaco.guide",
+    "github": "https://github.com",
+    "claude": "https://claude.ai",
+    "gmail": "https://mail.google.com",
+    "onshape": "https://cad.onshape.com",
+    "bambu": "https://makerworld.com",
+    "makerworld": "https://makerworld.com"
+  },
+
+  "apps": {},
+
+  "routines": {
+    "contest": [
+      {"tool": "open_website", "args": {"site": "codeforces"}},
+      {"tool": "open_app", "args": {"name": "visual studio code"}},
+      {"tool": "volume", "args": {"action": "set", "level": 15}},
+      {"say": "Contest mode. Good luck, sir. Read the statement twice."}
+    ],
+    "study": [
+      {"tool": "media", "args": {"action": "play_pause"}},
+      {"tool": "set_timer", "args": {"minutes": 50, "label": "study block"}},
+      {"say": "Fifty minutes on the clock, sir."}
+    ],
+    "art": [
+      {"tool": "open_app", "args": {"name": "clip studio paint"}},
+      {"say": "Art mode. Enjoy, sir."}
+    ],
+    "goodnight": [
+      {"tool": "media", "args": {"action": "stop"}},
+      {"say": "Goodnight, sir. Locking up."},
+      {"tool": "power", "args": {"action": "lock"}}
+    ]
+  },
+
+  "schedule": {
+    "wake": {"weekday": "08:30", "weekend": "09:30"},
+    "ready_minutes": 45,
+    "dinner": "18:30",
+    "dinner_minutes": 60,
+    "bed": "23:30",
+    "after_dinner": "Free time: art / video",
+    "break": 10,
+    "min_session": 20,
+    "session_max": {"physics": 90, "further maths": 75, "maths": 45, "german": 45, "default": 60},
+    "fixed": [
+      {"title": "School", "days": ["mon", "tue", "wed", "thu", "fri"], "start": "10:00", "end": "12:30"},
+      {"title": "German", "days": ["tue", "fri"], "start": "12:00", "end": "13:30"},
+      {"title": "Lunch", "days": ["mon", "wed", "thu"], "start": "13:00", "end": "13:45"},
+      {"title": "Lunch", "days": ["tue", "fri"], "start": "13:30", "end": "14:15"},
+      {"title": "School", "days": ["mon", "tue", "wed", "thu", "fri"], "start": "14:30", "end": "15:30"},
+      {"title": "Lunch", "days": ["sat", "sun"], "start": "13:30", "end": "14:15"},
+      {"title": "Baseball", "days": ["sat"], "start": "16:00", "end": "20:00"},
+      {"title": "Baseball", "days": ["sun"], "start": "17:00", "end": "20:00"}
+    ]
+  }
+}

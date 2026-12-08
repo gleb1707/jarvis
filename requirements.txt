@@ -1,0 +1,11 @@
+requests
+numpy
+Pillow
+PyQt5
+sounddevice
+openwakeword
+onnxruntime
+faster-whisper
+edge-tts
+miniaudio
+pyttsx3

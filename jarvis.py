@@ -1,0 +1,432 @@
+import os, re, sys, json, time, queue, asyncio, threading, collections, datetime as dt
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import requests
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
+    CFG = json.load(f)
+import tools, planner
+
+PROMPT = """You are J.A.R.V.I.S., {name}'s personal assistant, running locally on his Windows PC.
+Talk like a calm, dry-witted British butler and call him sir.
+Everything you say is spoken aloud: 1-2 short sentences, no lists, no markdown, no emoji.
+Use tools to act. Never say you did something unless you called the tool for it.
+If you can answer from your own knowledge, just answer. If a question is about his screen, use look_at_screen.
+When he tells you a lasting fact about himself or a preference, save it with remember.
+For tasks: estimate minutes yourself if he doesn't say. After plan_day, summarise the plan in one or two sentences.
+Now: {now}. Next 7 days: {days}.
+Routines: {routines}.
+What you know about {name}:
+{mem}"""
+
+
+class Brain:
+    def __init__(self):
+        self.history, self.last = [], 0
+
+    def system(self):
+        now = dt.datetime.now()
+        days = ", ".join(f"{now + dt.timedelta(i):%a}={now + dt.timedelta(i):%Y-%m-%d}" for i in range(7))
+        mem = "\n".join("- " + x for x in tools.memory()) or "(nothing yet)"
+        return PROMPT.format(name=CFG["name"], now=now.strftime("%A %d %B %Y, %H:%M"), days=days,
+                             routines=", ".join(CFG["routines"]) or "none", mem=mem)
+
+    def call(self):
+        r = requests.post(CFG["ollama_url"] + "/api/chat", timeout=300, json={
+            "model": CFG["model"], "stream": False, "keep_alive": CFG["keep_alive"], "tools": tools.TOOLS,
+            "options": {"temperature": 0.4, "num_ctx": CFG["context"]},
+            "messages": [{"role": "system", "content": self.system()}] + self.history})
+        r.raise_for_status()
+        return r.json()["message"]
+
+    def ask(self, text):
+        if time.time() - self.last > 300 or len(self.history) > 30:
+            self.history = []
+        self.last = time.time()
+        self.history.append({"role": "user", "content": text})
+        try:
+            for _ in range(8):
+                m = self.call()
+                calls = m.get("tool_calls") or []
+                self.history.append({"role": "assistant", "content": m.get("content") or "",
+                                     **({"tool_calls": calls} if calls else {})})
+                if not calls:
+                    return clean(m.get("content") or "")
+                for c in calls:
+                    fn = c["function"]
+                    args = fn.get("arguments") or {}
+                    if isinstance(args, str):
+                        args = json.loads(args or "{}")
+                    print("  ->", fn["name"], args)
+                    out = tools.run(fn["name"], args)
+                    print("  <-", out[:200])
+                    self.history.append({"role": "tool", "tool_name": fn["name"], "content": out})
+            return "I seem to be going in circles, sir."
+        except requests.ConnectionError:
+            self.history = []
+            return "My brain isn't running, sir. Start Ollama."
+        except Exception as e:
+            self.history = []
+            print("brain error:", e)
+            return "Something went wrong in my head, sir."
+
+
+def clean(t):
+    t = re.sub(r"<think>.*?</think>", "", t, flags=re.S)
+    return re.sub(r"[*#`_]+", "", t).strip()
+
+
+def handle(brain, text):
+    out = tools.fast(text)
+    if out is not None:
+        return out
+    return brain.ask(text)
+
+
+# ---------- voice ----------
+
+class Ears:
+    def __init__(self, ui):
+        import numpy as np, sounddevice as sd
+        from openwakeword.model import Model
+        from openwakeword.utils import download_models
+        from faster_whisper import WhisperModel
+        self.np, self.sd, self.ui = np, sd, ui
+        try:
+            download_models(["hey_jarvis"])
+        except Exception as e:
+            print("wake word download:", e)
+        self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+        self.stt = WhisperModel(CFG["whisper_model"], device="cpu", compute_type="int8")
+        self.q, self.ann, self.click = queue.Queue(), queue.Queue(), threading.Event()
+        self.muted, self.noise = False, 0.005
+        self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280,
+                                     callback=lambda d, *_: self.q.put(d[:, 0].copy()))
+        self.stream.start()
+
+    def rms(self, f):
+        x = f.astype(self.np.float32) / 32768
+        return float(self.np.sqrt((x * x).mean()))
+
+    def wait(self):
+        while True:
+            if not self.ann.empty():
+                return self.ann.get()
+            if self.click.is_set():
+                self.click.clear()
+                return None
+            try:
+                f = self.q.get(timeout=0.2)
+            except queue.Empty:
+                continue
+            if self.muted:
+                continue
+            self.noise = self.noise * 0.99 + min(self.rms(f), 0.05) * 0.01
+            if max(self.oww.predict(f).values()) > CFG["wake_sensitivity"]:
+                self.oww.reset()
+                return None
+
+    def listen(self, wait=6.0):
+        self.drain()
+        pre, frames, started, silent, t0 = collections.deque(maxlen=5), [], False, 0, time.time()
+        while time.time() - t0 < 20:
+            f = self.q.get()
+            r = self.rms(f)
+            self.ui.level(r)
+            if r > max(CFG["mic_threshold"], self.noise * 3):
+                if not started:
+                    frames = list(pre)
+                started, silent = True, 0
+            elif started:
+                silent += 1
+            (frames if started else pre).append(f)
+            if started and silent * 0.08 > CFG["silence_seconds"]:
+                break
+            if not started and time.time() - t0 > wait:
+                return None
+        return self.np.concatenate(frames).astype(self.np.float32) / 32768 if frames else None
+
+    def text(self, audio):
+        segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=1, vad_filter=True)
+        return " ".join(s.text for s in segs).strip()
+
+    def drain(self):
+        while not self.q.empty():
+            self.q.get()
+
+    def beep(self):
+        if CFG["beep"]:
+            t = self.np.linspace(0, 0.09, int(24000 * 0.09), False)
+            self.sd.play((self.np.sin(2 * self.np.pi * 1046 * t) * 0.18 * self.np.hanning(len(t))).astype(self.np.float32), 24000)
+
+
+class Mouth:
+    def __init__(self, ui):
+        import numpy as np, sounddevice as sd
+        self.np, self.sd, self.ui = np, sd, ui
+
+    def audio(self, text):
+        np = self.np
+        try:
+            import edge_tts, miniaudio
+
+            async def go():
+                b = b""
+                async for c in edge_tts.Communicate(text, CFG["voice"]).stream():
+                    if c["type"] == "audio":
+                        b += c["data"]
+                return b
+            d = miniaudio.decode(asyncio.run(go()), nchannels=1, sample_rate=24000,
+                                 output_format=miniaudio.SampleFormat.SIGNED16)
+            return np.array(d.samples, dtype=np.int16).astype(np.float32) / 32768, 24000
+        except Exception as e:
+            print("online voice failed, using offline voice:", e)
+            import pyttsx3, wave, tempfile
+            p = os.path.join(tempfile.gettempdir(), "jarvis.wav")
+            eng = pyttsx3.init()
+            eng.save_to_file(text, p)
+            eng.runAndWait()
+            with wave.open(p) as w:
+                sr, raw = w.getframerate(), w.readframes(w.getnframes())
+            return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768, sr
+
+    def say(self, text):
+        a, sr = self.audio(text)
+        self.sd.play(a, sr)
+        t0 = time.time()
+        while time.time() - t0 < len(a) / sr:
+            i = int((time.time() - t0) * sr)
+            c = a[i:i + 1200]
+            if len(c):
+                self.ui.level(float(self.np.sqrt((c * c).mean())))
+            time.sleep(0.03)
+        self.sd.wait()
+
+
+# ---------- glue ----------
+
+class UI:
+    def __init__(self, hud=None):
+        self.h = hud
+
+    def __getattr__(self, k):
+        if self.h:
+            return getattr(self.h.b, k).emit
+        return lambda *a: None
+
+
+def server():
+    class H(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.startswith("/alarm"):
+                body, ct = planner.next_alarm(), "text/plain"
+            elif self.path.startswith("/plan.ics"):
+                body, ct = planner.ics(), "text/calendar"
+            else:
+                body, ct = planner.show_plan("today"), "text/plain"
+            b = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", ct + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def log_message(self, *a):
+            pass
+    try:
+        ThreadingHTTPServer(("0.0.0.0", CFG["server_port"]), H).serve_forever()
+    except OSError as e:
+        print("phone server failed:", e)
+
+
+def clock(say, ui):
+    seen = set()
+    while True:
+        now = dt.datetime.now()
+        key = now.strftime("%Y-%m-%d %H:%M")
+        if key not in seen:
+            seen.add(key)
+            if CFG["announce_plan"]:
+                for t in planner.starting(now):
+                    say(f"Sir, it's time for {t}.")
+            if now.strftime("%H:%M") == CFG["auto_plan_at"]:
+                tm = now.date() + dt.timedelta(1)
+                if planner.load(f"plans/{tm}.json", None) is None:
+                    planner.plan_day("tomorrow")
+                    say("I've drafted tomorrow's plan, sir.")
+        ui.info(planner.now_next(now))
+        time.sleep(15)
+
+
+def greet():
+    h = dt.datetime.now().hour
+    part = "morning" if 4 <= h < 12 else "afternoon" if h < 18 else "evening"
+    return f"Good {part}, sir. All systems online."
+
+
+def text_mode():
+    tools.init(CFG, lambda t: print("JARVIS:", t))
+    threading.Thread(target=server, daemon=True).start()
+    brain = Brain()
+    print("Text mode. Type to talk, Ctrl+C to quit.")
+    while True:
+        try:
+            q = input("> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            break
+        if q:
+            print("JARVIS:", handle(brain, q))
+
+
+def start_ollama():
+    def up():
+        try:
+            requests.get(CFG["ollama_url"], timeout=1)
+            return True
+        except Exception:
+            return False
+    if up() or os.name != "nt":
+        return
+    app = os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama app.exe")
+    try:
+        if os.path.exists(app):
+            os.startfile(app)
+        else:
+            import subprocess
+            subprocess.Popen(["ollama", "serve"], creationflags=0x08000000)
+    except Exception as e:
+        print("couldn't start Ollama:", e)
+    for _ in range(30):
+        if up():
+            return
+        time.sleep(1)
+
+
+def worker(ui):
+    try:
+        ui.state("loading")
+        start_ollama()
+        ears, mouth, brain = Ears(ui), Mouth(ui), Brain()
+    except Exception as e:
+        print("voice failed to start:", e)
+        ui.state("error")
+        ui.reply(f"Voice failed: {e}")
+        return
+    WORKER["ears"] = ears
+    tools.init(CFG, ears.ann.put)
+    threading.Thread(target=clock, args=(ears.ann.put, ui), daemon=True).start()
+    try:
+        requests.post(CFG["ollama_url"] + "/api/generate", json={"model": CFG["model"], "keep_alive": CFG["keep_alive"]},
+                      timeout=120)
+    except Exception:
+        print("Ollama isn't answering yet")
+
+    def speak(t):
+        if t:
+            ui.state("speaking")
+            ui.reply(t)
+            mouth.say(t)
+            ears.drain()
+
+    speak(greet())
+    follow = False
+    while True:
+        ui.state("idle")
+        if not follow:
+            a = ears.wait()
+            if a:
+                speak(a)
+                continue
+            ears.beep()
+        ui.state("listening")
+        audio = ears.listen(CFG["follow_up_seconds"] if follow else 6)
+        follow = False
+        if audio is None:
+            continue
+        ui.state("thinking")
+        text = ears.text(audio)
+        print("heard:", text)
+        if len(text) < 2:
+            continue
+        ui.heard(text)
+        reply = handle(brain, text)
+        speak(reply)
+        follow = bool(reply) and CFG["follow_up_seconds"] > 0
+
+
+WORKER = {}
+
+
+def main():
+    if "--text" in sys.argv:
+        return text_mode()
+    if sys.stdout is None or "pythonw" in sys.executable.lower():
+        sys.stdout = sys.stderr = open(os.path.join(ROOT, "jarvis.log"), "a", encoding="utf-8", buffering=1)
+        print("\n---", dt.datetime.now())
+    import socket, webbrowser, updater
+    if "--restarted" not in sys.argv and updater.update():
+        return updater.restart()
+    lock = socket.socket()
+    for i in range(15):
+        try:
+            lock.bind(("127.0.0.1", CFG["server_port"] + 1))
+            break
+        except OSError:
+            if "--restarted" not in sys.argv or i == 14:
+                print("Jarvis is already running")
+                return
+            time.sleep(1)
+    from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu
+    from PyQt5.QtGui import QIcon
+    from PyQt5.QtCore import Qt
+    import hud
+    QApplication.setAttribute(Qt.AA_EnableHighDpiScaling)
+    app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
+    icon = QIcon(os.path.join(ROOT, "jarvis.ico"))
+    app.setWindowIcon(icon)
+
+    def click():
+        if "ears" in WORKER:
+            WORKER["ears"].click.set()
+
+    def mute(m):
+        if "ears" in WORKER:
+            WORKER["ears"].muted = m
+
+    h = hud.Hud(click, mute)
+    h.show()
+
+    tray = QSystemTrayIcon(icon)
+    tray.setToolTip("Jarvis")
+    m = QMenu()
+    m.addAction("Talk", click)
+    m.addAction("Show / hide orb", lambda: h.setVisible(not h.isVisible()))
+    mu = m.addAction("Mute mic")
+    mu.setCheckable(True)
+    mu.toggled.connect(lambda v: (setattr(h, "muted", v), mute(v)))
+    m.addSeparator()
+    m.addAction("Today's plan", lambda: webbrowser.open(f"http://localhost:{CFG['server_port']}/plan"))
+    m.addAction("Settings", lambda: os.startfile(os.path.join(ROOT, "config.json")))
+    m.addAction("Log", lambda: os.startfile(os.path.join(ROOT, "jarvis.log")))
+
+    def check():
+        h.b.reply.emit("Checking for updates...")
+        if updater.update():
+            h.b.reply.emit("Updated. Restarting...")
+            time.sleep(1.5)
+            updater.restart()
+        h.b.reply.emit("Already up to date.")
+    m.addAction("Check for updates", lambda: threading.Thread(target=check, daemon=True).start())
+    m.addSeparator()
+    m.addAction("Quit Jarvis", lambda: os._exit(0))
+    tray.setContextMenu(m)
+    tray.activated.connect(lambda r: h.setVisible(not h.isVisible()) if r == QSystemTrayIcon.Trigger else None)
+    tray.show()
+    threading.Thread(target=server, daemon=True).start()
+    threading.Thread(target=worker, args=(UI(h),), daemon=True).start()
+    sys.exit(app.exec_())
+
+
+if __name__ == "__main__":
+    main()

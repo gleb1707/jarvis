@@ -1,0 +1,68 @@
+# Jarvis
+
+Everything runs on your PC. Brain = Ollama, ears = Whisper, wake word = "Hey Jarvis".
+No API keys, no VPN, no bill.
+
+## Install (once)
+
+1. Unzip this folder somewhere it'll stay, e.g. `C:\Jarvis`.
+2. Double-click **install.bat**. It installs Python packages, Ollama, downloads the brain (~6 GB),
+   turns on iGPU speed-up and puts **Jarvis** on your Desktop + Start menu (and startup if you say y).
+   No Python? It opens the download page: install 3.12, tick **Add to PATH**, run install.bat again.
+3. First launch downloads the voice models, give it a minute.
+
+## Open it
+
+Double-click **Jarvis** on the Desktop / Start menu (or pin it to the taskbar).
+It starts Ollama by itself. Tray icon (bottom-right, by the clock): click = show/hide orb,
+right-click = Talk, Mute, Today's plan, Settings, Log, Quit.
+Something broken? Tray → Log, send it to Claude.
+Testing without voice: `python jarvis.py --text` in a terminal.
+
+## Updates
+
+Jarvis updates itself from github.com/gleb1707/jarvis every time it starts.
+Also: tray → **Check for updates**, or say "Hey Jarvis, update yourself".
+Your config.json and data folder (tasks, memory, plans) are never overwritten.
+
+## Using it
+
+- Say **"Hey Jarvis"** → beep → talk. After it answers you have 5 s to keep talking without the wake word.
+- **Click the orb** = talk without the wake word. **Drag** to move it. **Right-click** = mute mic / quit.
+- The HUD fades to just the orb when idle.
+- Instant commands (no AI wait): open X, close X, pause, next, volume up/down/to 30, mute, lock, screenshot, what time is it, contest mode.
+- Everything else goes to the brain: questions, "what's this error on my screen?", "remember I have a German exam on Jan 9", tasks, planning, alarms, timers, routines.
+
+## Day planner
+
+- Tell it tasks: "add physics past paper, 2 hours, due tuesday". Then: "plan my day tomorrow".
+- It fits tasks around school, German, lunch, baseball and one-off events ("add dentist monday at 4"), most urgent first,
+  mixing subjects, with Physics getting longer sessions than Maths. After dinner is free time only.
+- Tell it progress: "I did an hour of the physics paper" / "maths homework done".
+- At 22:30 it drafts tomorrow's plan by itself if you haven't. It announces each block when it starts.
+- Your schedule lives in `config.json` → `schedule`. Edit it there.
+
+## Phone (iPhone)
+
+PC and phone must be on the same Wi-Fi. Find your PC's IP: `ipconfig` → IPv4 (e.g. 192.168.1.50).
+When Windows Firewall asks the first time, allow **Private networks**.
+
+**Calendar:** Settings → Calendar → Accounts → Add Account → Other → Add Subscribed Calendar →
+`http://192.168.1.50:8765/plan.ics`
+
+**Alarm:** Shortcuts → Automation → New → Time of Day → 23:00, Daily, Run Immediately. Actions:
+1. Get Contents of URL → `http://192.168.1.50:8765/alarm`
+2. If *Contents of URL* has any value →
+3. Create Alarm → time = *Contents of URL*, label "Jarvis"
+
+Default alarm is your wake time (08:30 weekdays, 09:30 weekends). "Set my alarm for 7:15 tomorrow" or "no alarm saturday" changes it.
+
+## Tuning (config.json)
+
+- Doesn't hear "Hey Jarvis" → `wake_sensitivity` 0.35. Random triggers → 0.65.
+- Cuts you off → `silence_seconds` 1.3. Never stops listening → raise `mic_threshold` to 0.02.
+- Slow speech recognition → `whisper_model`: `base`. Speaking Russian → `language`: `""`.
+- Too slow overall → `model`: `qwen3-vl:4b-instruct` (dumber, about 2x faster).
+- No internet → voice switches to the offline Windows voice automatically.
+- Add routines/sites/app aliases in config. Apps are found automatically from the Start menu.
+- Your data (tasks, memory, plans) is in the `data` folder.

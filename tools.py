@@ -1,0 +1,335 @@
+import os, re, io, json, time, base64, difflib, inspect, threading, subprocess, webbrowser, datetime as dt
+from urllib.parse import quote_plus
+import requests
+import planner
+
+WIN = os.name == "nt"
+NOWIN = 0x08000000 if WIN else 0
+CFG = {}
+APPS = {}
+announce = print
+if WIN:
+    import ctypes
+    user32 = ctypes.windll.user32
+
+
+def init(cfg, ann):
+    global CFG, announce
+    CFG, announce = cfg, ann
+    planner.init(cfg)
+    threading.Thread(target=load_apps, daemon=True).start()
+
+
+def load_apps():
+    if not WIN:
+        return
+    try:
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-StartApps | ConvertTo-Json"],
+                             capture_output=True, text=True, timeout=30, creationflags=NOWIN).stdout
+        for a in json.loads(out):
+            APPS[a["Name"].lower()] = a["AppID"]
+    except Exception as e:
+        print("couldn't list apps:", e)
+
+
+def match(name, names):
+    n = name.lower().strip()
+    if n in names:
+        return n
+    c = [x for x in names if x.startswith(n)] or [x for x in names if n in x]
+    if c:
+        return min(c, key=len)
+    m = difflib.get_close_matches(n, list(names), 1, 0.6)
+    return m[0] if m else None
+
+
+# ---------- apps & web ----------
+
+def open_app(name):
+    n = name.lower().strip()
+    if n in CFG["apps"]:
+        os.startfile(os.path.expandvars(CFG["apps"][n])) if WIN else None
+        return f"Opening {name}."
+    if n in CFG["sites"] or re.fullmatch(r"[\w-]+\.[a-z]{2,}(/\S*)?", n):
+        return open_website(n)
+    best = match(n, APPS)
+    if best:
+        subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + APPS[best]])
+        return f"Opening {best.title()}."
+    return f"I can't find an app called {name}."
+
+
+def close_app(name):
+    if not WIN:
+        return "Not on Windows."
+    out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, creationflags=NOWIN).stdout
+    procs = {l.split('","')[0].strip('"').lower()[:-4] for l in out.splitlines() if l.lower().count(".exe")}
+    n = name.lower().replace(" ", "")
+    n = {"vs code": "code", "vscode": "code", "visualstudiocode": "code", "google chrome": "chrome",
+         "telegram": "telegram"}.get(name.lower(), n)
+    best = match(n, procs)
+    if not best:
+        return f"{name} isn't running."
+    subprocess.run(["taskkill", "/im", best + ".exe"], capture_output=True, creationflags=NOWIN)
+    return f"Closed {name}."
+
+
+def open_website(site):
+    s = site.lower().strip()
+    url = CFG["sites"].get(s)
+    if not url:
+        url = s if s.startswith("http") else ("https://" + s if re.fullmatch(r"\S+\.[a-z]{2,}(/\S*)?", s) else None)
+    if not url:
+        return web_search(site)
+    webbrowser.open(url)
+    return f"Opening {site}."
+
+
+def web_search(query):
+    webbrowser.open(CFG["search_url"] + quote_plus(query))
+    return f"Searching for {query}."
+
+
+def youtube(query):
+    webbrowser.open("https://www.youtube.com/results?search_query=" + quote_plus(query))
+    return f"Here's {query} on YouTube."
+
+
+# ---------- keys, volume, power ----------
+
+VK = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2, "up": 0xAF, "down": 0xAE, "mute": 0xAD}
+
+
+def press(vk, n=1):
+    if not WIN:
+        return
+    for _ in range(n):
+        user32.keybd_event(vk, 0, 0, 0)
+        user32.keybd_event(vk, 0, 2, 0)
+
+
+def media(action):
+    a = action.lower().replace(" ", "_").replace("/", "_")
+    a = {"play": "play_pause", "pause": "play_pause", "resume": "play_pause", "skip": "next", "prev": "previous",
+         "back": "previous"}.get(a, a)
+    if a not in VK:
+        return f"Unknown media action {action}."
+    press(VK[a])
+    return "Done."
+
+
+def volume(action, level=None):
+    a = action.lower()
+    if a in ("set", "to") or level not in (None, "", 0) and a not in ("up", "down"):
+        lv = max(0, min(100, planner.num(level)))
+        press(VK["down"], 50)
+        press(VK["up"], lv // 2)
+        return f"Volume at {lv}."
+    if a in ("mute", "unmute"):
+        press(VK["mute"])
+        return "Done."
+    step = planner.num(level, 10) or 10
+    press(VK["up" if a == "up" else "down"], max(1, step // 2))
+    return "Done."
+
+
+def power(action):
+    a = action.lower()
+    if a == "lock":
+        user32.LockWorkStation() if WIN else None
+        return "Locked."
+    if a == "sleep":
+        threading.Timer(3, lambda: subprocess.run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])).start()
+        return "Going to sleep."
+    if a in ("shutdown", "restart"):
+        subprocess.run(["shutdown", "/s" if a == "shutdown" else "/r", "/t", "60"], creationflags=NOWIN)
+        return f"{a.title()} in 60 seconds. Say cancel shutdown to stop it."
+    if a == "cancel":
+        subprocess.run(["shutdown", "/a"], creationflags=NOWIN)
+        return "Shutdown cancelled."
+    return f"Unknown power action {action}."
+
+
+def grab(all_screens=False):
+    from PIL import ImageGrab
+    return ImageGrab.grab(all_screens=all_screens)
+
+
+def screenshot():
+    d = os.path.join(os.path.expanduser("~"), "Pictures", "Jarvis")
+    os.makedirs(d, exist_ok=True)
+    p = os.path.join(d, dt.datetime.now().strftime("%Y-%m-%d_%H-%M-%S.png"))
+    grab(True).save(p)
+    return "Screenshot saved to Pictures, Jarvis folder."
+
+
+def look_at_screen(question="What's on the screen?"):
+    img = grab().convert("RGB")
+    img.thumbnail((CFG["screen_max_px"], CFG["screen_max_px"]))
+    b = io.BytesIO()
+    img.save(b, "JPEG", quality=85)
+    r = requests.post(CFG["ollama_url"] + "/api/chat", timeout=300, json={
+        "model": CFG.get("vision_model") or CFG["model"], "stream": False, "keep_alive": CFG["keep_alive"],
+        "messages": [{"role": "user", "content": question + "\nThis is a screenshot of my screen. Be concise.",
+                      "images": [base64.b64encode(b.getvalue()).decode()]}]})
+    r.raise_for_status()
+    return "Screen: " + r.json()["message"]["content"].strip()
+
+
+# ---------- timers, memory, routines ----------
+
+def set_timer(minutes, label="timer"):
+    m = float(minutes)
+    threading.Timer(m * 60, lambda: announce(f"Sir, your {label} is done.")).start()
+    return f"Timer set for {m:g} minutes."
+
+
+def get_time():
+    return dt.datetime.now().strftime("It's %H:%M.")
+
+
+def memory():
+    return planner.load("memory.json", [])
+
+
+def remember(fact):
+    m = memory()
+    if fact not in m:
+        m.append(fact)
+        planner.save("memory.json", m)
+    return "Noted."
+
+
+def forget(about):
+    m = memory()
+    keep = [x for x in m if about.lower() not in x.lower()]
+    if len(keep) == len(m):
+        c = difflib.get_close_matches(about, m, 1, 0.4)
+        keep = [x for x in m if x not in c]
+    planner.save("memory.json", keep)
+    return f"Forgot {len(m) - len(keep)} things." if len(keep) < len(m) else "I didn't know anything about that."
+
+
+def update_jarvis():
+    import updater
+    if not updater.update():
+        return "Already up to date."
+    threading.Timer(5, updater.restart).start()
+    return "Update installed. Restarting in a few seconds."
+
+
+def run_routine(name):
+    r = CFG["routines"]
+    best = match(name, {k.lower(): k for k in r})
+    if not best:
+        return f"No routine called {name}. I have: " + ", ".join(r) + "."
+    for step in r[[k for k in r if k.lower() == best][0]]:
+        if "say" in step:
+            announce(step["say"])
+        else:
+            run(step["tool"], step.get("args", {}))
+            time.sleep(0.4)
+    return f"{best.title()} engaged."
+
+
+# ---------- registry ----------
+
+def tool(_n, _d, _r=(), **props):
+    p = {k: ({"type": "integer", "description": v[1:]} if v.startswith("#") else {"type": "string", "description": v})
+         for k, v in props.items()}
+    return {"type": "function", "function": {"name": _n, "description": _d,
+                                             "parameters": {"type": "object", "properties": p, "required": list(_r)}}}
+
+
+DATE = "date: today, tomorrow, a weekday name, or YYYY-MM-DD"
+TOOLS = [
+    tool("open_app", "Open an app on the PC (Spotify, VS Code, Telegram, Steam...)", ["name"], name="app name"),
+    tool("close_app", "Close a running app", ["name"], name="app name"),
+    tool("open_website", "Open a website by name or URL", ["site"], site="e.g. codeforces, youtube, github.com"),
+    tool("web_search", "Search the web in the browser", ["query"], query="search query"),
+    tool("youtube", "Search/play something on YouTube", ["query"], query="what to find"),
+    tool("media", "Control music/video playback", ["action"], action="play_pause, next, previous or stop"),
+    tool("volume", "Change system volume", ["action"], action="up, down, mute or set", level="#percent for set, or step size"),
+    tool("power", "Lock, sleep, shut down or restart the PC, or cancel a shutdown", ["action"],
+         action="lock, sleep, shutdown, restart or cancel"),
+    tool("screenshot", "Save a screenshot"),
+    tool("look_at_screen", "Look at the user's screen to answer a question about what's on it", ["question"],
+         question="what to look for"),
+    tool("set_timer", "Set a countdown timer", ["minutes"], minutes="#minutes", label="what it's for"),
+    tool("remember", "Save a lasting fact about the user for future conversations", ["fact"], fact="the fact"),
+    tool("forget", "Delete saved facts about something", ["about"], about="topic"),
+    tool("run_routine", "Run a saved routine", ["name"], name="routine name"),
+    tool("update_jarvis", "Check for a new version of Jarvis and install it"),
+    tool("add_task", "Add a to-do task for the planner", ["title"], title="task", minutes="#how long it takes",
+         due=DATE, subject="physics, maths, further maths, german... (optional)"),
+    tool("list_tasks", "List unfinished tasks"),
+    tool("done_task", "Mark a task done, or log minutes of progress on it", ["title"], title="task",
+         minutes="#minutes done if only partly done"),
+    tool("remove_task", "Delete a task", ["title"], title="task"),
+    tool("add_event", "Add a one-off fixed event to the calendar", ["title", "day_", "start"], title="event",
+         day_=DATE, start="HH:MM", end="HH:MM"),
+    tool("remove_event", "Delete a one-off event", ["title"], title="event", day_=DATE),
+    tool("plan_day", "Build the optimal plan for a day from tasks and fixed events, and set the phone alarm",
+         day_=DATE),
+    tool("show_plan", "Read out the plan for a day", day_=DATE),
+    tool("set_alarm", "Set the phone alarm for a day, or 'off'", ["time"], time="HH:MM or off", day_=DATE),
+]
+FUNCS = {"open_app": open_app, "close_app": close_app, "open_website": open_website, "web_search": web_search,
+         "youtube": youtube, "media": media, "volume": volume, "power": power, "screenshot": screenshot,
+         "look_at_screen": look_at_screen, "set_timer": set_timer, "remember": remember, "forget": forget,
+         "run_routine": run_routine, "update_jarvis": update_jarvis, "add_task": planner.add_task, "list_tasks": planner.list_tasks,
+         "done_task": planner.done_task, "remove_task": planner.remove_task, "add_event": planner.add_event,
+         "remove_event": planner.remove_event, "plan_day": planner.plan_day, "show_plan": planner.show_plan,
+         "set_alarm": planner.set_alarm, "get_time": get_time}
+
+
+def run(name, args):
+    f = FUNCS.get(name)
+    if not f:
+        return f"Unknown tool {name}."
+    ok = inspect.signature(f).parameters
+    args = {("day_" if k == "day" else k): v for k, v in (args or {}).items()}
+    try:
+        return str(f(**{k: v for k, v in args.items() if k in ok and v not in (None, "")}))
+    except Exception as e:
+        return f"Error: {e}"
+
+
+# ---------- instant commands (no AI needed) ----------
+
+FAST = [
+    (r"(?:open|launch|start) (.+)", lambda m: open_app(m[1])),
+    (r"close (.+)", lambda m: close_app(m[1])),
+    (r"(?:play|pause|resume|stop)(?: the)?(?: music| song| video)?", lambda m: media("play_pause")),
+    (r"(?:next|skip)(?: song| track| video)?", lambda m: media("next")),
+    (r"(?:previous|last)(?: song| track)?", lambda m: media("previous")),
+    (r"(?:volume up|louder|turn it up)", lambda m: volume("up")),
+    (r"(?:volume down|quieter|turn it down)", lambda m: volume("down")),
+    (r"(?:mute|unmute)", lambda m: volume("mute")),
+    (r"(?:set )?volume (?:to )?(\d+)(?: percent)?", lambda m: volume("set", m[1])),
+    (r"lock(?: the)?(?: pc| computer| screen)?", lambda m: power("lock")),
+    (r"cancel(?: the)? shutdown", lambda m: power("cancel")),
+    (r"(?:take a )?screenshot", lambda m: screenshot()),
+    (r"what(?:'s| is) the time|what time is it", lambda m: get_time()),
+    (r"(?:update yourself|check for updates|update)", lambda m: update_jarvis()),
+    (r"(?:never ?mind|cancel|nothing|stop)", lambda m: ""),
+]
+
+
+def fast(text):
+    t = re.sub(r"[^\w\s'%.-]", "", text.lower()).strip(" .")
+    t = re.sub(r"^(?:hey )?jarvis\s*", "", t)
+    t = re.sub(r"^(?:please |can you |could you )", "", t).removesuffix(" please").strip()
+    if " and " in t or " then " in t:
+        return None
+    for p, f in FAST:
+        m = re.fullmatch(p, t)
+        if m:
+            if p.startswith("(?:open") and not (m[1] in CFG["sites"] or m[1] in CFG["apps"] or match(m[1], APPS)
+                                                 or re.fullmatch(r"[\w-]+\.[a-z]{2,}", m[1])):
+                return None
+            return f(m)
+    for name in CFG["routines"]:
+        if t in (name.lower(), name.lower() + " mode", "start " + name.lower(), "activate " + name.lower()):
+            return run_routine(name)
+    return None
