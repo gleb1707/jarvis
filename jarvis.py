@@ -187,9 +187,12 @@ def handle(brain, text):
 
 class Ears:
     def __init__(self, ui):
+        print("loading audio...")
         import numpy as np, sounddevice as sd
+        print("loading wake word...")
         from openwakeword.model import Model
         from openwakeword.utils import download_models
+        print("loading whisper...")
         from faster_whisper import WhisperModel
         self.np, self.sd, self.ui = np, sd, ui
         try:
@@ -197,12 +200,14 @@ class Ears:
         except Exception as e:
             print("wake word download:", e)
         self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+        print("wake word ok, loading speech model...")
         self.stt = WhisperModel(CFG["whisper_model"], device="cpu", compute_type="int8")
         self.q, self.ann, self.click = queue.Queue(), queue.Queue(), threading.Event()
         self.muted, self.noise = False, 0.005
         self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280,
                                      callback=lambda d, *_: self.q.put(d[:, 0].copy()))
         self.stream.start()
+        print("mic ok")
 
     def rms(self, f):
         x = f.astype(self.np.float32) / 32768
@@ -407,7 +412,9 @@ def worker(ui):
         ui.state("loading")
         start_ollama()
         ears, mouth, brain = Ears(ui), Mouth(ui), make_brain()
-    except Exception as e:
+    except BaseException as e:
+        import traceback
+        traceback.print_exc()
         print("voice failed to start:", e)
         ui.state("error")
         ui.reply(f"Voice failed: {e}")
@@ -462,7 +469,9 @@ def main():
         return text_mode()
     if sys.stdout is None or "pythonw" in sys.executable.lower():
         sys.stdout = sys.stderr = open(os.path.join(ROOT, "jarvis.log"), "a", encoding="utf-8", buffering=1)
-        print("\n---", dt.datetime.now())
+        print("\n---", dt.datetime.now(), sys.version)
+    import faulthandler
+    faulthandler.enable(sys.stderr)
     import socket, webbrowser, updater
     if "--restarted" not in sys.argv and updater.update():
         return updater.restart()
