@@ -46,6 +46,9 @@ if not run(ol, "pull", cfg["model"]):
     with open(cp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2, ensure_ascii=False)
 
+if input("\nUse Claude (your Pro plan) as the smart brain? (y/n): ").strip().lower().startswith("y"):
+    subprocess.run([sys.executable, os.path.join(R, "setup_claude.py")])
+
 boot = input("\nStart Jarvis automatically when Windows starts? (y/n): ").strip().lower().startswith("y")
 pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
 dirs = "[Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')"

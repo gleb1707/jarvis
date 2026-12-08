@@ -1,4 +1,4 @@
-import os, re, sys, json, time, queue, asyncio, threading, collections, datetime as dt
+import os, re, sys, json, time, queue, shutil, asyncio, threading, subprocess, collections, datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
@@ -74,6 +74,106 @@ class Brain:
 def clean(t):
     t = re.sub(r"<think>.*?</think>", "", t, flags=re.S)
     return re.sub(r"[*#`_]+", "", t).strip()
+
+
+CLAUDE_PROMPT = """You are J.A.R.V.I.S., {name}'s personal assistant on his Windows PC. Calm, dry-witted British butler; call him sir.
+You act ONLY by replying with ONE JSON object and nothing else, no code fences:
+{{"actions": [{{"tool": "name", "args": {{...}}}}], "say": "what to say out loud", "wait": false}}
+- "say" is spoken aloud: 1-2 short sentences, no markdown, no lists, no emoji.
+- Set "wait": true only when you need the tools' results before answering (list_tasks, plan_day, show_plan,
+  look_at_screen, anything you must read back). I'll send the results and you reply with JSON again.
+- No action needed: "actions": [].
+- Never say you did something without putting the action in "actions".
+- You may use WebSearch/WebFetch for current info. Use Read only to view screenshots I tell you about. No other tools.
+- Save lasting facts he tells you about himself with remember. Estimate task minutes yourself if he doesn't say.
+Tools:
+{tools}
+Now: {now}. Next 7 days: {days}. Routines: {routines}.
+What you know about {name}:
+{mem}
+"""
+
+
+def claude_exe():
+    return (shutil.which(CFG.get("claude_cmd") or "claude") or
+            next((p for p in [os.path.expanduser(r"~\.local\bin\claude.exe")] if os.path.exists(p)), None))
+
+
+class ClaudeBrain:
+    def __init__(self):
+        self.local, self.sid, self.last = Brain(), None, 0
+
+    def intro(self):
+        now = dt.datetime.now()
+        lst = []
+        for t in tools.TOOLS:
+            f = t["function"]
+            lst.append(f"- {f['name']}({', '.join(f['parameters']['properties'])}): {f['description']}")
+        return CLAUDE_PROMPT.format(
+            name=CFG["name"], tools="\n".join(lst), now=now.strftime("%A %d %B %Y, %H:%M"),
+            days=", ".join(f"{now + dt.timedelta(i):%a}={now + dt.timedelta(i):%Y-%m-%d}" for i in range(7)),
+            routines=", ".join(CFG["routines"]) or "none",
+            mem="\n".join("- " + x for x in tools.memory()) or "(nothing yet)")
+
+    def call(self, text, exe):
+        cmd = [exe, "-p", "--output-format", "json", "--allowedTools", "Read,WebSearch,WebFetch",
+               "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Glob,Grep,Task,TodoWrite"]
+        if CFG.get("claude_model"):
+            cmd += ["--model", CFG["claude_model"]]
+        if self.sid:
+            cmd += ["--resume", self.sid]
+        r = subprocess.run(cmd, input=text, capture_output=True, text=True, encoding="utf-8", timeout=180,
+                           cwd=planner.DATA, creationflags=0x08000000 if os.name == "nt" else 0)
+        try:
+            j = json.loads(r.stdout)
+        except ValueError:
+            raise RuntimeError((r.stderr or r.stdout or "no output")[:300])
+        if j.get("is_error"):
+            raise RuntimeError(str(j.get("result"))[:300])
+        self.sid = j.get("session_id") or self.sid
+        return j.get("result") or ""
+
+    def ask(self, text):
+        exe = claude_exe()
+        if not exe:
+            print("claude CLI not found, using local brain")
+            return self.local.ask(text)
+        if time.time() - self.last > 300:
+            self.sid = None
+        self.last = time.time()
+        msg = (self.intro() if not self.sid else dt.datetime.now().strftime("[%A %H:%M] ")) + "He said: " + text
+        tools.CLAUDE = True
+        try:
+            for _ in range(4):
+                out = self.call(msg, exe)
+                m = re.search(r"\{.*\}", out, re.S)
+                try:
+                    d = json.loads(m.group(0)) if m else None
+                except ValueError:
+                    d = None
+                if not isinstance(d, dict):
+                    return clean(out)
+                res = []
+                for a in d.get("actions") or []:
+                    print("  ->", a)
+                    o = tools.run(a.get("tool", ""), a.get("args") or {})
+                    print("  <-", o[:200])
+                    res.append(f"{a.get('tool')}: {o}")
+                if d.get("wait") and res:
+                    msg = "Results:\n" + "\n".join(res) + "\nNow reply with the JSON."
+                    continue
+                return clean(d.get("say") or "")
+            return "I seem to be going in circles, sir."
+        except Exception as e:
+            print("claude failed, using local brain:", e)
+            self.sid = None
+            return self.local.ask(text)
+        finally:
+            tools.CLAUDE = False
+
+
+def make_brain():
+    return ClaudeBrain() if CFG.get("brain", "claude") == "claude" else Brain()
 
 
 def handle(brain, text):
@@ -267,7 +367,7 @@ def greet():
 def text_mode():
     tools.init(CFG, lambda t: print("JARVIS:", t))
     threading.Thread(target=server, daemon=True).start()
-    brain = Brain()
+    brain = make_brain()
     print("Text mode. Type to talk, Ctrl+C to quit.")
     while True:
         try:
@@ -306,7 +406,7 @@ def worker(ui):
     try:
         ui.state("loading")
         start_ollama()
-        ears, mouth, brain = Ears(ui), Mouth(ui), Brain()
+        ears, mouth, brain = Ears(ui), Mouth(ui), make_brain()
     except Exception as e:
         print("voice failed to start:", e)
         ui.state("error")

@@ -1,6 +1,9 @@
 {
   "name": "Gleb",
   "update_repo": "gleb1707/jarvis",
+  "brain": "claude",
+  "claude_model": "sonnet",
+  "claude_cmd": "claude",
   "ollama_url": "http://localhost:11434",
   "model": "qwen3-vl:8b-instruct",
   "vision_model": "",

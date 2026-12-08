@@ -19,6 +19,14 @@ right-click = Talk, Mute, Today's plan, Settings, Log, Quit.
 Something broken? Tray → Log, send it to Claude.
 Testing without voice: `python jarvis.py --text` in a terminal.
 
+## Brain
+
+- Simple commands (open, volume, media, lock...) run instantly with no AI.
+- Everything else goes to **Claude** through your Pro plan (needs VPN; uses your Pro limits).
+  Set it up once: double-click **setup_claude.bat** and log in.
+- If Claude fails (VPN off, limits hit, not set up) Jarvis falls back to the local Ollama model.
+- Want local only? config.json → `"brain": "local"`. Faster Claude? `"claude_model": "haiku"`.
+
 ## Updates
 
 Jarvis updates itself from github.com/gleb1707/jarvis every time it starts.

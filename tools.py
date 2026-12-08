@@ -7,6 +7,7 @@ WIN = os.name == "nt"
 NOWIN = 0x08000000 if WIN else 0
 CFG = {}
 APPS = {}
+CLAUDE = False
 announce = print
 if WIN:
     import ctypes
@@ -166,6 +167,9 @@ def screenshot():
 def look_at_screen(question="What's on the screen?"):
     img = grab().convert("RGB")
     img.thumbnail((CFG["screen_max_px"], CFG["screen_max_px"]))
+    if CLAUDE:
+        img.save(os.path.join(planner.DATA, "screen.jpg"), "JPEG", quality=85)
+        return "Screenshot saved as screen.jpg in your current folder. Read it, then answer."
     b = io.BytesIO()
     img.save(b, "JPEG", quality=85)
     r = requests.post(CFG["ollama_url"] + "/api/chat", timeout=300, json={
