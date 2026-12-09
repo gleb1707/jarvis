@@ -32,6 +32,7 @@ def update():
     old = open(VER).read().strip() if os.path.exists(VER) else ""
     if sha == old:
         return False
+    print("new version found:", sha[:7], "(had", (old or "none")[:7] + ")")
     print("updating to", sha[:7])
     z = zipfile.ZipFile(io.BytesIO(requests.get(f"https://codeload.github.com/{repo}/zip/{sha}", timeout=60).content))
     top = z.namelist()[0].split("/")[0] + "/"

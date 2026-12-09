@@ -408,6 +408,25 @@ def server():
         print("phone server failed:", e)
 
 
+BUSY = {"v": False}
+
+
+def auto_update(ui):
+    import updater
+    while True:
+        time.sleep(CFG.get("update_every_minutes", 3) * 60)
+        try:
+            if updater.update():
+                print("update installed, restarting when idle")
+                while BUSY["v"]:
+                    time.sleep(2)
+                ui.reply("Updated. Restarting...")
+                time.sleep(1.5)
+                updater.restart()
+        except Exception as e:
+            print("auto update error:", e)
+
+
 def clock(say, ui):
     seen = set()
     while True:
@@ -489,6 +508,7 @@ def worker(ui):
     WORKER["ears"] = ears
     tools.init(CFG, ears.ann.put)
     threading.Thread(target=clock, args=(ears.ann.put, ui), daemon=True).start()
+    threading.Thread(target=auto_update, args=(ui,), daemon=True).start()
     try:
         requests.post(CFG["ollama_url"] + "/api/generate", json={"model": CFG["model"], "keep_alive": CFG["keep_alive"]},
                       timeout=120)
@@ -496,11 +516,13 @@ def worker(ui):
         print("Ollama isn't answering yet")
 
     def speak(t):
+        BUSY["v"] = True
         if t:
             ui.state("speaking")
             ui.reply(t)
             mouth.say(t)
             ears.drain()
+        BUSY["v"] = False
 
     speak(greet())
     follow = False
@@ -512,16 +534,19 @@ def worker(ui):
                 speak(a)
                 continue
             ears.beep()
+        BUSY["v"] = True
         ui.state("listening")
         audio = ears.listen(CFG["follow_up_seconds"] if follow else 6)
         follow = False
         if audio is None:
+            BUSY["v"] = False
             continue
         ui.state("thinking")
         t0 = time.time()
         text = ears.text(audio)
         print(f"heard ({time.time() - t0:.1f}s):", text)
         if len(text) < 2:
+            BUSY["v"] = False
             continue
         ui.heard(text)
         t1 = time.time()
