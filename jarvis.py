@@ -2,6 +2,8 @@ import os, re, sys, json, time, queue, shutil, asyncio, threading, subprocess, c
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_NUM_THREADS", "4")
 ROOT = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
     CFG = json.load(f)
@@ -485,6 +487,12 @@ def main():
                 print("Jarvis is already running")
                 return
             time.sleep(1)
+    print("preloading voice libraries...")
+    try:
+        import numpy, sounddevice, onnxruntime, ctranslate2, faster_whisper, openwakeword.model
+        print("voice libraries ok")
+    except BaseException as e:
+        print("voice libraries failed to load:", repr(e))
     from PyQt5.QtWidgets import QApplication, QSystemTrayIcon, QMenu
     from PyQt5.QtGui import QIcon
     from PyQt5.QtCore import Qt

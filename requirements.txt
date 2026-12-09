@@ -3,7 +3,7 @@ numpy
 Pillow
 PyQt5
 sounddevice
-openwakeword
+openwakeword>=0.6.0
 onnxruntime
 faster-whisper
 edge-tts
