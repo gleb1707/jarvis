@@ -20,14 +20,29 @@ def merge(mine, new):
     return mine
 
 
+def latest(repo):
+    # git's own endpoint: no API rate limit, works through shared VPN addresses
+    try:
+        r = requests.get(f"https://github.com/{repo}.git/info/refs?service=git-upload-pack", timeout=8,
+                         headers={"User-Agent": "git/2.40"})
+        for line in r.content.split(b"\n"):
+            if line.rstrip().endswith(b"refs/heads/main"):
+                return line.split(b" ")[0][-40:].decode()
+    except Exception as e:
+        print("update check (git) failed:", e)
+    try:
+        return requests.get(f"https://api.github.com/repos/{repo}/commits/main", timeout=6).json()["sha"]
+    except Exception as e:
+        print("update check (api) failed:", e)
+    return None
+
+
 def update():
     repo = cfg().get("update_repo")
     if not repo:
         return False
-    try:
-        sha = requests.get(f"https://api.github.com/repos/{repo}/commits/main", timeout=6).json()["sha"]
-    except Exception as e:
-        print("update check failed:", e)
+    sha = latest(repo)
+    if not sha:
         return False
     old = open(VER).read().strip() if os.path.exists(VER) else ""
     if sha == old:
