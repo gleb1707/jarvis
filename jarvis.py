@@ -109,8 +109,12 @@ def claude_exe():
 
 
 class ClaudeBrain:
+    """Keeps one Claude Code process running so each question skips the startup cost."""
+
     def __init__(self):
-        self.local, self.sid, self.last = Brain(), None, 0
+        self.local, self.p, self.q, self.fresh, self.last = Brain(), None, queue.Queue(), True, 0
+        self.lock = threading.Lock()
+        threading.Thread(target=self.start, args=(False,), daemon=True).start()
 
     def intro(self):
         now = dt.datetime.now()
@@ -124,37 +128,85 @@ class ClaudeBrain:
             routines=", ".join(CFG["routines"]) or "none",
             mem="\n".join("- " + x for x in tools.memory()) or "(nothing yet)")
 
-    def call(self, text, exe):
-        cmd = [exe, "-p", "--output-format", "json", "--allowedTools", "Read,WebSearch,WebFetch",
-               "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Glob,Grep,Task,TodoWrite"]
-        if CFG.get("claude_model"):
-            cmd += ["--model", CFG["claude_model"]]
-        if self.sid:
-            cmd += ["--resume", self.sid]
-        r = subprocess.run(cmd, input=text, capture_output=True, text=True, encoding="utf-8", timeout=180,
-                           cwd=planner.DATA, creationflags=0x08000000 if os.name == "nt" else 0)
-        try:
-            j = json.loads(r.stdout)
-        except ValueError:
-            raise RuntimeError((r.stderr or r.stdout or "no output")[:300])
-        if j.get("is_error"):
-            raise RuntimeError(str(j.get("result"))[:300])
-        self.sid = j.get("session_id") or self.sid
-        return j.get("result") or ""
+    def start(self, force=True):
+        with self.lock:
+            if not force and self.p and self.p.poll() is None:
+                return
+            self.stop()
+            exe = claude_exe()
+            if not exe:
+                return
+            cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+                   "--allowedTools", "Read,WebSearch,WebFetch",
+                   "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Glob,Grep,Task,TodoWrite"]
+            if CFG.get("claude_model"):
+                cmd += ["--model", CFG["claude_model"]]
+            try:
+                self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                          text=True, encoding="utf-8", bufsize=1, cwd=planner.DATA,
+                                          creationflags=0x08000000 if os.name == "nt" else 0)
+            except Exception as e:
+                print("couldn't start claude:", e)
+                self.p = None
+                return
+            self.q, self.fresh = queue.Queue(), True
+            p, q = self.p, self.q
+
+            def read():
+                for line in p.stdout:
+                    q.put(line)
+                q.put(None)
+            threading.Thread(target=read, daemon=True).start()
+            print("claude process ready")
+
+    def stop(self):
+        if self.p:
+            try:
+                self.p.kill()
+            except Exception:
+                pass
+        self.p = None
+
+    def call(self, text):
+        self.start(False)
+        if not self.p:
+            raise RuntimeError("claude not available")
+        if self.fresh:
+            text, self.fresh = self.intro() + text, False
+        msg = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
+        self.p.stdin.write(json.dumps(msg) + "\n")
+        self.p.stdin.flush()
+        end = time.time() + 180
+        while time.time() < end:
+            try:
+                line = self.q.get(timeout=end - time.time())
+            except queue.Empty:
+                break
+            if line is None:
+                raise RuntimeError("claude exited")
+            try:
+                j = json.loads(line)
+            except ValueError:
+                continue
+            if j.get("type") == "result":
+                if j.get("is_error"):
+                    raise RuntimeError(str(j.get("result"))[:300])
+                return j.get("result") or ""
+        self.stop()
+        raise RuntimeError("claude timed out")
 
     def ask(self, text):
-        exe = claude_exe()
-        if not exe:
+        if not claude_exe():
             print("claude CLI not found, using local brain")
             return self.local.ask(text)
-        if time.time() - self.last > 300:
-            self.sid = None
+        if time.time() - self.last > 1800 and self.last:
+            self.start()
         self.last = time.time()
-        msg = (self.intro() if not self.sid else dt.datetime.now().strftime("[%A %H:%M] ")) + "He said: " + text
+        msg = dt.datetime.now().strftime("[%A %H:%M] ") + "He said: " + text
         tools.CLAUDE = True
         try:
             for _ in range(4):
-                out = self.call(msg, exe)
+                out = self.call(msg)
                 m = re.search(r"\{.*\}", out, re.S)
                 try:
                     d = json.loads(m.group(0)) if m else None
@@ -175,7 +227,8 @@ class ClaudeBrain:
             return "I seem to be going in circles, sir."
         except Exception as e:
             print("claude failed, using local brain:", e)
-            self.sid = None
+            self.stop()
+            threading.Thread(target=self.start, args=(False,), daemon=True).start()
             return self.local.ask(text)
         finally:
             tools.CLAUDE = False
@@ -544,7 +597,7 @@ def main():
         if "ears" in WORKER:
             WORKER["ears"].muted = m
 
-    h = hud.Hud(click, mute, CFG.get("taskbar_icon", True))
+    h = hud.Hud(click, mute, CFG.get("taskbar_icon", True), CFG.get("hud_size", 0.55))
     h.show()
 
     tray = QSystemTrayIcon(icon)

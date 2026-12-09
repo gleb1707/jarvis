@@ -25,12 +25,13 @@ class Bridge(QObject):
 
 
 class Hud(QWidget):
-    def __init__(self, on_click=None, on_mute=None, taskbar=True):
+    def __init__(self, on_click=None, on_mute=None, taskbar=True, scale=0.55):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | (Qt.Window if taskbar else Qt.Tool))
         self.setWindowTitle("Jarvis")
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.resize(360, 480)
+        self.sc = max(0.3, min(1.5, float(scale)))
+        self.resize(int(360 * self.sc), int(480 * self.sc))
         g = QApplication.primaryScreen().availableGeometry()
         self.move(g.right() - self.width() - 16, g.bottom() - self.height() - 16)
         self.st, self.heard_t, self.reply_t, self.info_t = "loading", "", "", ""
@@ -71,7 +72,8 @@ class Hud(QWidget):
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
+        p.scale(self.sc, self.sc)
+        w, h = 360, 480
         r, g, b = (int(x) for x in self.col)
         f = self.fade
         t = time.time() - self.t0

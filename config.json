@@ -4,6 +4,7 @@
   "brain": "claude",
   "fast_mode": true,
   "taskbar_icon": true,
+  "hud_size": 0.55,
   "claude_model": "sonnet",
   "claude_cmd": "claude",
   "ollama_url": "http://localhost:11434",
