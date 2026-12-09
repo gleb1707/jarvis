@@ -2,6 +2,7 @@
   "name": "Gleb",
   "update_repo": "gleb1707/jarvis",
   "brain": "claude",
+  "fast_mode": true,
   "claude_model": "sonnet",
   "claude_cmd": "claude",
   "ollama_url": "http://localhost:11434",

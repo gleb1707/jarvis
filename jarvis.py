@@ -9,6 +9,13 @@ with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
     CFG = json.load(f)
 import tools, planner
 
+if CFG.get("fast_mode", True):
+    if CFG.get("whisper_model") == "small":
+        CFG["whisper_model"] = "base"
+    if CFG.get("claude_model") in ("", "sonnet", None):
+        CFG["claude_model"] = "haiku"
+    CFG["silence_seconds"] = min(CFG.get("silence_seconds", 0.9), 0.7)
+
 PROMPT = """You are J.A.R.V.I.S., {name}'s personal assistant, running locally on his Windows PC.
 Talk like a calm, dry-witted British butler and call him sir.
 Everything you say is spoken aloud: 1-2 short sentences, no lists, no markdown, no emoji.
@@ -298,7 +305,9 @@ class Mouth:
             return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768, sr
 
     def say(self, text):
+        t = time.time()
         a, sr = self.audio(text)
+        print(f"voice generated in {time.time() - t:.1f}s")
         self.sd.play(a, sr)
         t0 = time.time()
         while time.time() - t0 < len(a) / sr:
@@ -456,13 +465,17 @@ def worker(ui):
         if audio is None:
             continue
         ui.state("thinking")
+        t0 = time.time()
         text = ears.text(audio)
-        print("heard:", text)
+        print(f"heard ({time.time() - t0:.1f}s):", text)
         if len(text) < 2:
             continue
         ui.heard(text)
+        t1 = time.time()
         reply = handle(brain, text)
+        t2 = time.time()
         speak(reply)
+        print(f"timing: speech-to-text {t1 - t0:.1f}s, brain {t2 - t1:.1f}s, voice+speaking {time.time() - t2:.1f}s")
         follow = bool(reply) and CFG["follow_up_seconds"] > 0
 
 
