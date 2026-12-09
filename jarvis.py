@@ -412,8 +412,11 @@ def start_ollama():
 def worker(ui):
     try:
         ui.state("loading")
+        ui.reply("Starting Ollama...")
         start_ollama()
+        ui.reply("Loading wake word and speech model. First start downloads ~500 MB, keep VPN on...")
         ears, mouth, brain = Ears(ui), Mouth(ui), make_brain()
+        ui.reply("Warming up the brain...")
     except BaseException as e:
         import traceback
         traceback.print_exc()
