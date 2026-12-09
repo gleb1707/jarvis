@@ -25,9 +25,10 @@ class Bridge(QObject):
 
 
 class Hud(QWidget):
-    def __init__(self, on_click=None, on_mute=None):
+    def __init__(self, on_click=None, on_mute=None, taskbar=True):
         super().__init__()
-        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | (Qt.Window if taskbar else Qt.Tool))
+        self.setWindowTitle("Jarvis")
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.resize(360, 480)
         g = QApplication.primaryScreen().availableGeometry()
@@ -138,6 +139,9 @@ class Hud(QWidget):
                 p.setPen(QColor(r, g, b, int(160 * f)))
                 p.drawText(QRectF(0, h - 26, w, 16), Qt.AlignCenter, self.info_t)
         p.end()
+
+    def closeEvent(self, e):
+        os._exit(0)
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton:
