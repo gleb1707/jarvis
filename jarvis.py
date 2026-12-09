@@ -517,6 +517,23 @@ def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     icon = QIcon(os.path.join(ROOT, "jarvis.ico"))
+    if icon.isNull() or not icon.availableSizes():
+        from PyQt5.QtGui import QPixmap, QPainter, QColor, QRadialGradient
+        from PyQt5.QtCore import QPointF
+        pm = QPixmap(64, 64)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        g = QRadialGradient(QPointF(32, 32), 30)
+        g.setColorAt(0, QColor(255, 255, 255))
+        g.setColorAt(0.45, QColor(0, 200, 255))
+        g.setColorAt(1, QColor(0, 60, 120))
+        p.setBrush(g)
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(2, 2, 60, 60)
+        p.end()
+        icon = QIcon(pm)
+        print("icon file didn't load, using drawn icon")
     app.setWindowIcon(icon)
 
     def click():
@@ -556,6 +573,7 @@ def main():
     tray.setContextMenu(m)
     tray.activated.connect(lambda r: h.setVisible(not h.isVisible()) if r == QSystemTrayIcon.Trigger else None)
     tray.show()
+    print("tray available:", QSystemTrayIcon.isSystemTrayAvailable(), "visible:", tray.isVisible())
     threading.Thread(target=server, daemon=True).start()
     threading.Thread(target=worker, args=(UI(h),), daemon=True).start()
     sys.exit(app.exec_())
