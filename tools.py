@@ -98,6 +98,7 @@ def youtube(query):
 
 # ---------- keys, volume, power ----------
 
+SHUTDOWN = {"until": 0}
 VK = {"play_pause": 0xB3, "next": 0xB0, "previous": 0xB1, "stop": 0xB2, "up": 0xAF, "down": 0xAE, "mute": 0xAD}
 
 
@@ -143,11 +144,14 @@ def power(action):
         threading.Timer(3, lambda: subprocess.run(["rundll32.exe", "powrprof.dll,SetSuspendState", "0,1,0"])).start()
         return "Going to sleep."
     if a in ("shutdown", "restart"):
-        subprocess.run(["shutdown", "/s" if a == "shutdown" else "/r", "/t", "60"], creationflags=NOWIN)
-        return f"{a.title()} in 60 seconds. Say cancel shutdown to stop it."
+        n = planner.num(CFG.get("shutdown_delay", 10), 10)
+        SHUTDOWN["until"] = time.time() + n
+        subprocess.run(["shutdown", "/s" if a == "shutdown" else "/r", "/t", str(n)], creationflags=NOWIN)
+        return ("Shutting down" if a == "shutdown" else "Restarting") + f" in {n} seconds. Say cancel to stop it."
     if a == "cancel":
+        SHUTDOWN["until"] = 0
         subprocess.run(["shutdown", "/a"], creationflags=NOWIN)
-        return "Shutdown cancelled."
+        return "Cancelled, staying on."
     return f"Unknown power action {action}."
 
 
@@ -576,6 +580,11 @@ def run(name, args):
 
 FAST = [
     (r"(?:what (?:opens|do you open) on startup|startup list)", lambda m: startup_list()),
+    (r"(?:close|turn off|power off|switch off)(?: the| my)? (?:pc|computer|laptop)", lambda m: power("shutdown")),
+    (r"shut ?down(?:(?: the| my)? (?:pc|computer|laptop))?", lambda m: power("shutdown")),
+    (r"(?:restart|reboot)(?:(?: the| my)? (?:pc|computer|laptop))?", lambda m: power("restart")),
+    (r"(?:go to sleep|sleep mode|put(?: the| my) (?:pc|computer|laptop) to sleep)", lambda m: power("sleep")),
+    (r"cancel(?: the)? (?:shutdown|restart)|don'?t shut ?down|wait cancel", lambda m: power("cancel")),
     (r"(?:open|launch|start) (.+)", lambda m: open_app(m[1])),
     (r"close (.+)", lambda m: close_app(m[1])),
     (r"(?:play|pause|resume|stop)(?: the)?(?: music| song| video)?", lambda m: media("play_pause")),
@@ -586,7 +595,6 @@ FAST = [
     (r"(?:mute|unmute)", lambda m: volume("mute")),
     (r"(?:set )?volume (?:to )?(\d+)(?: percent)?", lambda m: volume("set", m[1])),
     (r"lock(?: the)?(?: pc| computer| screen)?", lambda m: power("lock")),
-    (r"cancel(?: the)? shutdown", lambda m: power("cancel")),
     (r"(?:take a )?screenshot", lambda m: screenshot()),
     (r"what(?:'s| is) the time|what time is it", lambda m: get_time()),
     (r"(?:update yourself|check for updates|update)", lambda m: update_jarvis()),
@@ -595,7 +603,7 @@ FAST = [
     (r"(?:when(?:'s| is) the )?next (?:codeforces|cf) (?:contest|round)", lambda m: codeforces(1)),
     (r"read (?:my )?notes", lambda m: read_notes()),
     (r"(?:check|any(?: new)?|do i have(?: any)?(?: new)?) (?:my )?e?mails?", lambda m: check_email()),
-    (r"(?:never ?mind|cancel|nothing|stop)", lambda m: ""),
+    (r"(?:never ?mind|cancel|nothing|stop|wait|no)", lambda m: power("cancel") if time.time() < SHUTDOWN["until"] else ""),
 ]
 
 
@@ -603,6 +611,9 @@ def fast(text):
     t = re.sub(r"[^\w\s'%.-]", "", text.lower()).strip(" .")
     t = re.sub(r"^(?:hey )?jarvis\s*", "", t)
     t = re.sub(r"^(?:please |can you |could you )", "", t).removesuffix(" please").strip()
+    if time.time() < SHUTDOWN["until"] and re.fullmatch(
+            r"(?:no|stop|wait|cancel|never ?mind|don'?t|abort|hold on)(?: it| that| (?:the )?(?:shutdown|restart))?", t):
+        return power("cancel")
     if " and " in t or " then " in t:
         return None
     for p, f in FAST:
