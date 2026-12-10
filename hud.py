@@ -1,19 +1,17 @@
 import math, os, time
-from PyQt5.QtCore import Qt, QTimer, QRectF, QPointF, pyqtSignal, QObject
-from PyQt5.QtGui import QPainter, QColor, QPen, QRadialGradient, QFont, QFontMetrics
+from PyQt5.QtCore import Qt, QTimer, QRectF, QPointF, QRect, pyqtSignal, QObject
+from PyQt5.QtGui import QPainter, QColor, QPen, QRadialGradient, QFont, QFontMetrics, QPainterPath, QPolygonF
 from PyQt5.QtWidgets import QWidget, QApplication, QMenu
 
-COL = {"loading": (90, 140, 255), "idle": (0, 190, 255), "listening": (150, 240, 255), "thinking": (255, 165, 30),
-       "speaking": (0, 225, 255), "error": (255, 60, 60), "muted": (100, 110, 125)}
-LABEL = {"loading": "BOOTING", "idle": "STANDING BY", "listening": "LISTENING", "thinking": "THINKING",
-         "speaking": "SPEAKING", "error": "ERROR", "muted": "MIC OFF"}
+COL = {"loading": (120, 40, 60), "idle": (215, 25, 35), "listening": (255, 95, 95), "thinking": (255, 140, 0),
+       "speaking": (255, 35, 45), "error": (130, 130, 140), "muted": (90, 70, 75)}
 SPEED = {"loading": 3, "idle": 0.5, "listening": 1.6, "thinking": 4.5, "speaking": 1.2, "error": 0.3, "muted": 0.15}
-# radius, width, alpha, speed, arcs (start, span)
-RINGS = [(112, 2, 210, 1.0, [(0, 100), (130, 60), (220, 110)]),
-         (97, 6, 150, -1.6, [(20, 40), (140, 40), (260, 40)]),
-         (84, 1.2, 70, 0.0, [(0, 360)]),
-         (72, 3, 220, 2.6, [(0, 28), (90, 28), (180, 28), (270, 28)]),
-         (56, 1.5, 120, -0.8, [(0, 150), (180, 150)])]
+RINGS = [(56, 1.5, 210, 1.0, [(0, 100), (130, 60), (220, 110)]),
+         (48, 4, 150, -1.6, [(20, 40), (140, 40), (260, 40)]),
+         (41, 1, 70, 0.0, [(0, 360)]),
+         (35, 2, 220, 2.6, [(0, 28), (90, 28), (180, 28), (270, 28)])]
+W, H = 400, 250          # canvas at size 1.0
+CX, CY = W - 75, H - 75  # orb centre (bottom-right)
 
 
 class Bridge(QObject):
@@ -25,15 +23,15 @@ class Bridge(QObject):
 
 
 class Hud(QWidget):
-    def __init__(self, on_click=None, on_mute=None, taskbar=True, scale=0.55):
+    def __init__(self, on_click=None, on_mute=None, taskbar=True, scale=1.0):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | (Qt.Window if taskbar else Qt.Tool))
         self.setWindowTitle("Jarvis")
         self.setAttribute(Qt.WA_TranslucentBackground)
-        self.sc = max(0.3, min(1.5, float(scale)))
-        self.resize(int(360 * self.sc), int(480 * self.sc))
+        self.sc = max(0.4, min(2.0, float(scale)))
+        self.resize(int(W * self.sc), int(H * self.sc))
         g = QApplication.primaryScreen().availableGeometry()
-        self.move(g.right() - self.width() - 16, g.bottom() - self.height() - 16)
+        self.move(g.right() - self.width() - 10, g.bottom() - self.height() - 10)
         self.st, self.heard_t, self.reply_t, self.info_t = "loading", "", "", ""
         self.lv = self.tlv = 0.0
         self.a, self.t0, self.last, self.fade = 0.0, time.time(), time.time(), 1.0
@@ -60,87 +58,94 @@ class Hud(QWidget):
 
     def tick(self):
         st = "muted" if self.muted and self.st == "idle" else self.st
-        tc = COL[st]
-        self.col = [c + (t - c) * 0.08 for c, t in zip(self.col, tc)]
+        self.col = [c + (t - c) * 0.08 for c, t in zip(self.col, COL[st])]
         self.lv += (self.tlv - self.lv) * 0.35
         self.tlv *= 0.85
         self.a = (self.a + SPEED[st]) % 360
-        quiet = self.st == "idle" and time.time() - self.last > 15
-        self.fade += ((0.0 if quiet else 1.0) - self.fade) * 0.06
+        quiet = self.st == "idle" and time.time() - self.last > 8
+        self.fade += ((0.0 if quiet else 1.0) - self.fade) * 0.08
         self.update()
+
+    def bubble_text(self):
+        dots = "." * (1 + int(time.time() * 3) % 3)
+        if self.st == "loading":
+            return self.reply_t or "Booting up" + dots
+        if self.st == "listening":
+            return "I'm listening" + dots
+        if self.st == "thinking":
+            return (f"“{self.heard_t}”\n" if self.heard_t else "") + "Hmm" + dots
+        if self.st == "error":
+            return self.reply_t or "Something broke."
+        return self.reply_t
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.scale(self.sc, self.sc)
-        w, h = 360, 480
         r, g, b = (int(x) for x in self.col)
-        f = self.fade
         t = time.time() - self.t0
+        cx, cy = CX, CY + 2 * math.sin(t * 1.3)
 
-        if f > 0.02:
-            p.setPen(QPen(QColor(r, g, b, int(80 * f)), 1))
-            p.setBrush(QColor(5, 9, 16, int(215 * f)))
-            p.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), 20, 20)
-            font = QFont("Consolas", 11, QFont.Bold)
-            font.setLetterSpacing(QFont.AbsoluteSpacing, 5)
-            p.setFont(font)
-            p.setPen(QColor(r, g, b, int(200 * f)))
-            p.drawText(QRectF(0, 14, w, 24), Qt.AlignCenter, "J.A.R.V.I.S.")
-
-        cx, cy = w / 2, 185
-        glow = QRadialGradient(QPointF(cx, cy), 150)
-        glow.setColorAt(0, QColor(r, g, b, 60 + int(60 * self.lv)))
+        glow = QRadialGradient(QPointF(cx, cy), 75)
+        glow.setColorAt(0, QColor(r, g, b, 90 + int(70 * self.lv)))
         glow.setColorAt(1, QColor(r, g, b, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(glow)
-        p.drawEllipse(QPointF(cx, cy), 150, 150)
+        p.drawEllipse(QPointF(cx, cy), 75, 75)
 
-        for i in range(72):
-            ang = math.radians(i * 5 + self.a * 0.25)
-            major = i % 6 == 0
-            r1, r2 = 126, 126 + (9 if major else 4)
-            p.setPen(QPen(QColor(r, g, b, 170 if major else 60), 1.6 if major else 1))
+        for i in range(48):
+            ang = math.radians(i * 7.5 + self.a * 0.25)
+            major = i % 4 == 0
+            r1, r2 = 62, 62 + (6 if major else 3)
+            p.setPen(QPen(QColor(r, g, b, 170 if major else 60), 1.4 if major else 1))
             p.drawLine(QPointF(cx + r1 * math.cos(ang), cy + r1 * math.sin(ang)),
                        QPointF(cx + r2 * math.cos(ang), cy + r2 * math.sin(ang)))
 
         for rad, wd, al, sp, arcs in RINGS:
-            rad += self.lv * 6
+            rad += self.lv * 4
             p.setPen(QPen(QColor(r, g, b, al), wd, Qt.SolidLine, Qt.FlatCap))
             p.setBrush(Qt.NoBrush)
             rect = QRectF(cx - rad, cy - rad, 2 * rad, 2 * rad)
             for s, span in arcs:
                 p.drawArc(rect, int((s + self.a * sp) * 16), int(span * 16))
 
-        core = 30 + 20 * self.lv + 2.5 * math.sin(t * 2.2)
-        gr = QRadialGradient(QPointF(cx, cy), core * 1.6)
-        gr.setColorAt(0, QColor(255, 255, 255, 245))
-        gr.setColorAt(0.35, QColor(r, g, b, 230))
+        core = 16 + 12 * self.lv + 1.5 * math.sin(t * 2.2)
+        gr = QRadialGradient(QPointF(cx, cy), core * 1.7)
+        gr.setColorAt(0, QColor(255, 250, 245, 250))
+        gr.setColorAt(0.35, QColor(r, g, b, 235))
         gr.setColorAt(1, QColor(r, g, b, 0))
         p.setPen(Qt.NoPen)
         p.setBrush(gr)
-        p.drawEllipse(QPointF(cx, cy), core * 1.6, core * 1.6)
+        p.drawEllipse(QPointF(cx, cy), core * 1.7, core * 1.7)
 
-        if f > 0.02:
-            st = "muted" if self.muted and self.st == "idle" else self.st
-            font = QFont("Consolas", 9, QFont.Bold)
-            font.setLetterSpacing(QFont.AbsoluteSpacing, 3)
-            p.setFont(font)
-            p.setPen(QColor(r, g, b, int(220 * f)))
-            p.drawText(QRectF(0, 330, w, 18), Qt.AlignCenter, LABEL[st])
-            p.setFont(QFont("Segoe UI", 9, -1, True))
-            p.setPen(QColor(160, 175, 190, int(220 * f)))
-            if self.heard_t:
-                txt = QFontMetrics(p.font()).elidedText("› " + self.heard_t, Qt.ElideRight, w - 40)
-                p.drawText(QRectF(20, 356, w - 40, 20), Qt.AlignHCenter, txt)
-            p.setFont(QFont("Segoe UI", 10))
-            p.setPen(QColor(235, 245, 255, int(240 * f)))
-            p.drawText(QRectF(22, 380, w - 44, 70), Qt.AlignHCenter | Qt.TextWordWrap, self.reply_t)
-            if self.info_t:
-                p.setFont(QFont("Consolas", 8))
-                p.setPen(QColor(r, g, b, int(160 * f)))
-                p.drawText(QRectF(0, h - 26, w, 16), Qt.AlignCenter, self.info_t)
+        txt = self.bubble_text()
+        if txt and self.fade > 0.02:
+            self.draw_bubble(p, txt, cx, cy)
         p.end()
+
+    def draw_bubble(self, p, txt, cx, cy):
+        a = int(255 * self.fade)
+        f = QFont("Comic Sans MS", 11)
+        f.setBold(True)
+        p.setFont(f)
+        fm = QFontMetrics(f)
+        maxw = 250
+        br = fm.boundingRect(QRect(0, 0, maxw, 1000), Qt.TextWordWrap, txt)
+        tw, th = min(maxw, br.width()) + 24, min(br.height() + 18, CY - 30)
+        right, bottom = cx - 42, cy - 40
+        x, y = max(4, right - tw), max(4, bottom - th)
+        tw = right - x
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(x, y, tw, th), 16, 16)
+        tail = QPainterPath()
+        tail.addPolygon(QPolygonF([QPointF(right - 34, y + th - 2), QPointF(right - 12, y + th - 2),
+                                   QPointF(cx - 30, cy - 26)]))
+        path = path.united(tail)
+        p.setPen(QPen(QColor(0, 0, 0, a), 2.5))
+        p.setBrush(QColor(255, 255, 255, a))
+        p.drawPath(path)
+        p.setPen(QColor(20, 20, 20, a))
+        p.drawText(QRectF(x + 12, y + 9, tw - 24, th - 14), Qt.TextWordWrap | Qt.AlignLeft | Qt.AlignVCenter, txt)
 
     def closeEvent(self, e):
         os._exit(0)

@@ -258,12 +258,17 @@ class Ears:
         from faster_whisper import WhisperModel
         self.np, self.sd, self.ui = np, sd, ui
         try:
+            self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+        except Exception:
+            print("downloading wake word model...")
             download_models(["hey_jarvis"])
-        except Exception as e:
-            print("wake word download:", e)
-        self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+            self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
         print("wake word ok, loading speech model...")
-        self.stt = WhisperModel(CFG["whisper_model"], device="cpu", compute_type="int8")
+        try:
+            self.stt = WhisperModel(CFG["whisper_model"], device="cpu", compute_type="int8", local_files_only=True)
+        except Exception:
+            print("downloading speech model...")
+            self.stt = WhisperModel(CFG["whisper_model"], device="cpu", compute_type="int8")
         self.q, self.ann, self.click = queue.Queue(), queue.Queue(), threading.Event()
         self.muted, self.noise = False, 0.005
         self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280,
@@ -413,8 +418,10 @@ BUSY = {"v": False}
 
 def auto_update(ui):
     import updater
+    first = True
     while True:
-        time.sleep(CFG.get("update_every_minutes", 3) * 60)
+        time.sleep(15 if first else CFG.get("update_every_minutes", 3) * 60)
+        first = False
         try:
             if updater.update():
                 print("update installed, restarting when idle")
@@ -490,14 +497,17 @@ def start_ollama():
         time.sleep(1)
 
 
+BOOT = time.time()
+
+
 def worker(ui):
     try:
         ui.state("loading")
-        ui.reply("Starting Ollama...")
-        start_ollama()
-        ui.reply("Loading wake word and speech model. First start downloads ~500 MB, keep VPN on...")
+        local = CFG.get("brain", "claude") != "claude"
+        threading.Thread(target=start_ollama, daemon=True).start()
+        ui.reply("Loading my ears...")
         ears, mouth, brain = Ears(ui), Mouth(ui), make_brain()
-        ui.reply("Warming up the brain...")
+
     except BaseException as e:
         import traceback
         traceback.print_exc()
@@ -509,11 +519,14 @@ def worker(ui):
     tools.init(CFG, ears.ann.put)
     threading.Thread(target=clock, args=(ears.ann.put, ui), daemon=True).start()
     threading.Thread(target=auto_update, args=(ui,), daemon=True).start()
-    try:
-        requests.post(CFG["ollama_url"] + "/api/generate", json={"model": CFG["model"], "keep_alive": CFG["keep_alive"]},
-                      timeout=120)
-    except Exception:
-        print("Ollama isn't answering yet")
+    if local:
+        def warm():
+            try:
+                requests.post(CFG["ollama_url"] + "/api/generate",
+                              json={"model": CFG["model"], "keep_alive": CFG["keep_alive"]}, timeout=120)
+            except Exception:
+                print("Ollama isn't answering yet")
+        threading.Thread(target=warm, daemon=True).start()
 
     def speak(t):
         BUSY["v"] = True
@@ -524,6 +537,7 @@ def worker(ui):
             ears.drain()
         BUSY["v"] = False
 
+    print(f"ready in {time.time() - BOOT:.1f}s")
     speak(greet())
     follow = False
     while True:
@@ -569,8 +583,7 @@ def main():
     import faulthandler
     faulthandler.enable(sys.stderr)
     import socket, webbrowser, updater
-    if "--restarted" not in sys.argv and updater.update():
-        return updater.restart()
+
     lock = socket.socket()
     for i in range(15):
         try:
@@ -622,7 +635,7 @@ def main():
         if "ears" in WORKER:
             WORKER["ears"].muted = m
 
-    h = hud.Hud(click, mute, CFG.get("taskbar_icon", True), CFG.get("hud_scale", 0.4))
+    h = hud.Hud(click, mute, CFG.get("taskbar_icon", True), CFG.get("orb_size", 0.8))
     h.show()
 
     tray = QSystemTrayIcon(icon)
