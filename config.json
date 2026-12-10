@@ -2,6 +2,8 @@
   "name": "Gleb",
   "_migrated": 2,
   "city": "Moscow",
+  "morning_briefing": true,
+  "email": {"address": "", "app_password": "", "server": "imap.gmail.com"},
   "update_repo": "gleb1707/jarvis",
   "brain": "claude",
   "fast_mode": true,

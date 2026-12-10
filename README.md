@@ -27,6 +27,18 @@ Testing without voice: `python jarvis.py --text` in a terminal.
 - If Claude fails (VPN off, limits hit, not set up) Jarvis falls back to the local Ollama model.
 - Want local only? config.json → `"brain": "local"`. Faster Claude? `"claude_model": "haiku"`.
 
+## Email (Gmail)
+
+1. Turn on 2-Step Verification on your Google account.
+2. Go to myaccount.google.com/apppasswords, make one called "Jarvis", copy the 16 letters.
+3. Tray → Settings → fill in `"email": {"address": "you@gmail.com", "app_password": "xxxx xxxx xxxx xxxx"}` → save → restart Jarvis.
+Jarvis only reads (never sends or deletes). Your password stays in your local config.json, never on GitHub.
+
+## Morning briefing
+
+The first time Jarvis starts before 1pm each day it tells you your plan, what's due, important emails, weather
+and any Codeforces round coming up. Any time: "brief me" / "what's my day look like".
+
 ## Updates
 
 Jarvis updates itself from github.com/gleb1707/jarvis every time it starts.
