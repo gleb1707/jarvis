@@ -1,6 +1,7 @@
 {
   "name": "Gleb",
-  "_migrated": 2,
+  "_migrated": 3,
+  "homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments",
   "city": "Moscow",
   "morning_briefing": true,
   "email": {"address": "", "app_password": "", "server": "imap.gmail.com"},

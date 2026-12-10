@@ -459,7 +459,11 @@ def startup_list():
 
 def run_startup():
     done = []
-    for x in planner.load("startup.json", []):
+    items = planner.load("startup.json", [])
+    hw = homework_url()
+    if hw and hw not in items:
+        items = items + [hw]
+    for x in items:
         try:
             open_any(x)
             done.append(x)
@@ -480,8 +484,12 @@ def set_homework_site(url):
     return "Saved your homework site, it'll open on startup and I'll read it in your rundown."
 
 
+def homework_url():
+    return planner.load("homework.json", {}).get("url") or CFG.get("homework_url", "")
+
+
 def check_homework():
-    u = planner.load("homework.json", {}).get("url")
+    u = homework_url()
     if not u:
         return "I don't know your homework site yet. Open Learning Lab, copy the link from the address bar and tell me."
     webbrowser.open(u)
@@ -494,7 +502,7 @@ def check_homework():
 
 def briefing_data():
     parts = [f"Today is {dt.date.today():%A %d %B}, it's {dt.datetime.now():%H:%M}.",
-             "homework site: " + ("set, call check_homework first" if planner.load("homework.json", {}).get("url")
+             "homework site: " + ("set, call check_homework first" if homework_url()
                                   else "not set (tell him he can give you his Learning Lab link)")]
     soon = [x for x in planner.pending() if x["due"] and x["due"] <= str(dt.date.today() + dt.timedelta(2))]
     for name, f in [("homework/tasks due within 2 days", lambda: "; ".join(

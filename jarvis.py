@@ -12,6 +12,7 @@ import tools, planner
 # one-time settings changes for people who already have a config.json
 MIGRATIONS = {
     2: {"voice": "en-US-AndrewMultilingualNeural", "claude_model": "sonnet"},
+    3: {"homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments"},
 }
 if CFG.get("_migrated", 1) < max(MIGRATIONS):
     for v in sorted(MIGRATIONS):
