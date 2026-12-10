@@ -12,6 +12,7 @@ import tools, planner
 # one-time settings changes for people who already have a config.json
 MIGRATIONS = {
     2: {"voice": "en-US-AndrewMultilingualNeural", "claude_model": "sonnet"},
+    4: {"whisper_model": "small.en", "silence_seconds": 1.0, "wake_sensitivity": 0.4},
     3: {"homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments"},
 }
 if CFG.get("_migrated", 1) < max(MIGRATIONS):
@@ -30,9 +31,9 @@ if CFG.get("_migrated", 1) < max(MIGRATIONS):
         print("couldn't save migrated config:", e)
 
 if CFG.get("fast_mode", True):
-    if CFG.get("whisper_model") == "small":
-        CFG["whisper_model"] = "base"
-    CFG["silence_seconds"] = min(CFG.get("silence_seconds", 0.9), 0.7)
+    if CFG.get("whisper_model") in ("small", "base"):
+        CFG["whisper_model"] = "small.en"
+    CFG["silence_seconds"] = max(CFG.get("silence_seconds", 1.0), 1.0)
 
 PROMPT = """You are Jarvis, {name}'s assistant, running locally on his Windows PC.
 You're his chill, sharp friend, not a butler. Talk casual and natural like a mate his age: relaxed, a bit cheeky,
@@ -352,12 +353,12 @@ class Ears:
 
     def listen(self, wait=6.0):
         self.drain()
-        pre, frames, started, silent, t0 = collections.deque(maxlen=5), [], False, 0, time.time()
+        pre, frames, started, silent, t0 = collections.deque(maxlen=8), [], False, 0, time.time()
         while time.time() - t0 < 20:
             f = self.q.get()
             r = self.rms(f)
             self.ui.level(r)
-            if r > max(CFG["mic_threshold"], self.noise * 3):
+            if r > max(CFG["mic_threshold"] * 0.8, self.noise * 2.2):
                 if not started:
                     frames = list(pre)
                 started, silent = True, 0
@@ -371,8 +372,13 @@ class Ears:
         return self.np.concatenate(frames).astype(self.np.float32) / 32768 if frames else None
 
     def text(self, audio):
-        segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=1, vad_filter=True)
-        return " ".join(s.text for s in segs).strip()
+        hint = ("Jarvis, Gleb. Codeforces, Learning Lab, VS Code, Spotify, YouTube, Telegram, Discord, Onshape, "
+                "physics, maths, further maths, FP2, German, homework, Purdue, HKUST. " + CFG.get("extra_words", ""))
+        segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 3),
+                                      vad_filter=True, initial_prompt=hint, condition_on_previous_text=False,
+                                      vad_parameters={"min_silence_duration_ms": 500})
+        out = " ".join(s.text for s in segs).strip()
+        return "" if out.lower().strip(" .!?") in ("", "you", "thank you", "thanks for watching", "bye") else out
 
     def drain(self):
         while not self.q.empty():
@@ -388,21 +394,37 @@ class Mouth:
     def __init__(self, ui):
         import numpy as np, sounddevice as sd
         self.np, self.sd, self.ui = np, sd, ui
+        self.cache_dir = os.path.join(planner.DATA, "voice_cache")
+        os.makedirs(self.cache_dir, exist_ok=True)
+
+    def cached(self, text):
+        import hashlib
+        k = hashlib.md5(f"{CFG['voice']}|{CFG.get('voice_rate', '+10%')}|{text}".encode()).hexdigest()
+        return os.path.join(self.cache_dir, k + ".npy")
 
     def audio(self, text):
         np = self.np
+        p = self.cached(text)
+        if os.path.exists(p):
+            return np.load(p), 24000
         try:
             import edge_tts, miniaudio
 
             async def go():
                 b = b""
-                async for c in edge_tts.Communicate(text, CFG["voice"]).stream():
+                async for c in edge_tts.Communicate(text, CFG["voice"], rate=CFG.get("voice_rate", "+10%")).stream():
                     if c["type"] == "audio":
                         b += c["data"]
                 return b
             d = miniaudio.decode(asyncio.run(go()), nchannels=1, sample_rate=24000,
                                  output_format=miniaudio.SampleFormat.SIGNED16)
-            return np.array(d.samples, dtype=np.int16).astype(np.float32) / 32768, 24000
+            a = np.array(d.samples, dtype=np.int16).astype(np.float32) / 32768
+            if len(text) <= 60:
+                try:
+                    np.save(p, a)
+                except Exception:
+                    pass
+            return a, 24000
         except Exception as e:
             print("online voice failed, using offline voice:", e)
             import pyttsx3, wave, tempfile
@@ -414,10 +436,22 @@ class Mouth:
                 sr, raw = w.getframerate(), w.readframes(w.getnframes())
             return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768, sr
 
-    def say(self, text):
-        t = time.time()
-        a, sr = self.audio(text)
-        print(f"voice generated in {time.time() - t:.1f}s")
+    @staticmethod
+    def chunks(text):
+        parts, cur = [], ""
+        for s in re.split(r"(?<=[.!?])\s+", text.strip()):
+            cur = (cur + " " + s).strip()
+            if len(cur) >= 25 or not parts:
+                parts.append(cur)
+                cur = ""
+        if cur:
+            if parts:
+                parts[-1] += " " + cur
+            else:
+                parts.append(cur)
+        return [p for p in parts if p]
+
+    def play(self, a, sr):
         self.sd.play(a, sr)
         t0 = time.time()
         while time.time() - t0 < len(a) / sr:
@@ -427,6 +461,28 @@ class Mouth:
                 self.ui.level(float(self.np.sqrt((c * c).mean())))
             time.sleep(0.03)
         self.sd.wait()
+
+    def say(self, text):
+        t = time.time()
+        q = queue.Queue(maxsize=4)
+
+        def make():
+            for part in self.chunks(text):
+                try:
+                    q.put(self.audio(part))
+                except Exception as e:
+                    print("voice part failed:", e)
+            q.put(None)
+        threading.Thread(target=make, daemon=True).start()
+        first = True
+        while True:
+            item = q.get()
+            if item is None:
+                break
+            if first:
+                print(f"voice started in {time.time() - t:.1f}s")
+                first = False
+            self.play(*item)
 
 
 # ---------- glue ----------
