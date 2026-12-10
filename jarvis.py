@@ -9,15 +9,34 @@ with open(os.path.join(ROOT, "config.json"), encoding="utf-8") as f:
     CFG = json.load(f)
 import tools, planner
 
+# one-time settings changes for people who already have a config.json
+MIGRATIONS = {
+    2: {"voice": "en-US-AndrewMultilingualNeural", "claude_model": "sonnet"},
+}
+if CFG.get("_migrated", 1) < max(MIGRATIONS):
+    for v in sorted(MIGRATIONS):
+        if v > CFG.get("_migrated", 1):
+            CFG.update(MIGRATIONS[v])
+    CFG["_migrated"] = max(MIGRATIONS)
+    for rs in CFG.get("routines", {}).values():
+        for st in rs:
+            if "say" in st:
+                st["say"] = st["say"].replace(", sir", "").replace(" sir", "")
+    try:
+        with open(os.path.join(ROOT, "config.json"), "w", encoding="utf-8") as f:
+            json.dump(CFG, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        print("couldn't save migrated config:", e)
+
 if CFG.get("fast_mode", True):
     if CFG.get("whisper_model") == "small":
         CFG["whisper_model"] = "base"
-    if CFG.get("claude_model") in ("", "sonnet", None):
-        CFG["claude_model"] = "haiku"
     CFG["silence_seconds"] = min(CFG.get("silence_seconds", 0.9), 0.7)
 
-PROMPT = """You are J.A.R.V.I.S., {name}'s personal assistant, running locally on his Windows PC.
-Talk like a calm, dry-witted British butler and call him sir.
+PROMPT = """You are Jarvis, {name}'s assistant, running locally on his Windows PC.
+You're his chill, sharp friend, not a butler. Talk casual and natural like a mate his age: relaxed, a bit cheeky,
+quick jokes when they fit, call him {name} or nothing (never "sir"). Light swearing is fine if he swears first.
+Still be genuinely useful and accurate; drop the jokes when he's stressed or asks something serious.
 Everything you say is spoken aloud: 1-2 short sentences, no lists, no markdown, no emoji.
 Use tools to act. Never say you did something unless you called the tool for it.
 If you can answer from your own knowledge, just answer. If a question is about his screen, use look_at_screen.
@@ -70,14 +89,14 @@ class Brain:
                     out = tools.run(fn["name"], args)
                     print("  <-", out[:200])
                     self.history.append({"role": "tool", "tool_name": fn["name"], "content": out})
-            return "I seem to be going in circles, sir."
+            return "Ugh, I'm going in circles. Try asking that differently?"
         except requests.ConnectionError:
             self.history = []
-            return "My brain isn't running, sir. Start Ollama."
+            return "My backup brain isn't running. Open Ollama."
         except Exception as e:
             self.history = []
             print("brain error:", e)
-            return "Something went wrong in my head, sir."
+            return "Something broke in my head, try again."
 
 
 def clean(t):
@@ -85,10 +104,14 @@ def clean(t):
     return re.sub(r"[*#`_]+", "", t).strip()
 
 
-CLAUDE_PROMPT = """You are J.A.R.V.I.S., {name}'s personal assistant on his Windows PC. Calm, dry-witted British butler; call him sir.
+CLAUDE_PROMPT = """You are Jarvis, {name}'s assistant living on his Windows PC.
+You're his chill, sharp friend, not a butler. Talk casual and natural like a mate his age: relaxed, a bit cheeky,
+quick jokes when they fit, call him {name} or nothing (never "sir"). Light swearing is fine if he swears first.
+Still be genuinely useful and accurate; drop the jokes when he's stressed or asks something serious.
 You act ONLY by replying with ONE JSON object and nothing else, no code fences:
 {{"actions": [{{"tool": "name", "args": {{...}}}}], "say": "what to say out loud", "wait": false}}
-- "say" is spoken aloud: 1-2 short sentences, no markdown, no lists, no emoji.
+- "say" is spoken aloud: usually 1-2 short sentences (longer only if he asks you to explain), no markdown, no lists, no emoji.
+- Think properly before answering hard questions (maths, physics, code, facts). Be right first, short second.
 - Set "wait": true only when you need the tools' results before answering (list_tasks, plan_day, show_plan,
   look_at_screen, anything you must read back). I'll send the results and you reply with JSON again.
 - No action needed: "actions": [].
@@ -224,7 +247,7 @@ class ClaudeBrain:
                     msg = "Results:\n" + "\n".join(res) + "\nNow reply with the JSON."
                     continue
                 return clean(d.get("say") or "")
-            return "I seem to be going in circles, sir."
+            return "Ugh, I'm going in circles. Try asking that differently?"
         except Exception as e:
             print("claude failed, using local brain:", e)
             self.stop()
@@ -441,22 +464,28 @@ def clock(say, ui):
         key = now.strftime("%Y-%m-%d %H:%M")
         if key not in seen:
             seen.add(key)
+            for r in tools.due_reminders(now):
+                say(f"Reminder: {r}")
             if CFG["announce_plan"]:
                 for t in planner.starting(now):
-                    say(f"Sir, it's time for {t}.")
+                    say(f"Yo, time for {t}.")
             if now.strftime("%H:%M") == CFG["auto_plan_at"]:
                 tm = now.date() + dt.timedelta(1)
                 if planner.load(f"plans/{tm}.json", None) is None:
                     planner.plan_day("tomorrow")
-                    say("I've drafted tomorrow's plan, sir.")
+                    say("Made you a plan for tomorrow, check it out.")
         ui.info(planner.now_next(now))
         time.sleep(15)
 
 
 def greet():
     h = dt.datetime.now().hour
-    part = "morning" if 4 <= h < 12 else "afternoon" if h < 18 else "evening"
-    return f"Good {part}, sir. All systems online."
+    import random
+    if 4 <= h < 12:
+        return random.choice([f"Morning {CFG['name']}, I'm up.", "Morning. Ready when you are."])
+    if h < 18:
+        return random.choice([f"Hey {CFG['name']}, I'm here.", "Back online. What's up?"])
+    return random.choice([f"Evening {CFG['name']}. What we doing?", "I'm up. What's the move?"])
 
 
 def text_mode():

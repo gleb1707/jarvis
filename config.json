@@ -1,5 +1,7 @@
 {
   "name": "Gleb",
+  "_migrated": 2,
+  "city": "Moscow",
   "update_repo": "gleb1707/jarvis",
   "brain": "claude",
   "fast_mode": true,
@@ -14,7 +16,7 @@
   "context": 8192,
   "screen_max_px": 1600,
 
-  "voice": "en-GB-RyanNeural",
+  "voice": "en-US-AndrewMultilingualNeural",
   "language": "en",
   "whisper_model": "small",
   "wake_sensitivity": 0.5,
@@ -48,20 +50,20 @@
       {"tool": "open_website", "args": {"site": "codeforces"}},
       {"tool": "open_app", "args": {"name": "visual studio code"}},
       {"tool": "volume", "args": {"action": "set", "level": 15}},
-      {"say": "Contest mode. Good luck, sir. Read the statement twice."}
+      {"say": "Contest mode. Read the statement twice, go get that rating."}
     ],
     "study": [
       {"tool": "media", "args": {"action": "play_pause"}},
       {"tool": "set_timer", "args": {"minutes": 50, "label": "study block"}},
-      {"say": "Fifty minutes on the clock, sir."}
+      {"say": "Fifty minutes, locked in."}
     ],
     "art": [
       {"tool": "open_app", "args": {"name": "clip studio paint"}},
-      {"say": "Art mode. Enjoy, sir."}
+      {"say": "Art mode. Have fun."}
     ],
     "goodnight": [
       {"tool": "media", "args": {"action": "stop"}},
-      {"say": "Goodnight, sir. Locking up."},
+      {"say": "Night. Locking up."},
       {"tool": "power", "args": {"action": "lock"}}
     ]
   },

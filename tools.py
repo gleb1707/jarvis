@@ -184,7 +184,7 @@ def look_at_screen(question="What's on the screen?"):
 
 def set_timer(minutes, label="timer"):
     m = float(minutes)
-    threading.Timer(m * 60, lambda: announce(f"Sir, your {label} is done.")).start()
+    threading.Timer(m * 60, lambda: announce(f"Yo, your {label} is done.")).start()
     return f"Timer set for {m:g} minutes."
 
 
@@ -236,6 +236,118 @@ def run_routine(name):
     return f"{best.title()} engaged."
 
 
+# ---------- extra features ----------
+
+WMO = {0: "clear", 1: "mostly clear", 2: "partly cloudy", 3: "cloudy", 45: "foggy", 48: "foggy", 51: "light drizzle",
+       53: "drizzle", 55: "heavy drizzle", 61: "light rain", 63: "rain", 65: "heavy rain", 66: "freezing rain",
+       67: "freezing rain", 71: "light snow", 73: "snow", 75: "heavy snow", 77: "snow grains", 80: "showers",
+       81: "showers", 82: "heavy showers", 85: "snow showers", 86: "heavy snow showers", 95: "a thunderstorm",
+       96: "a thunderstorm with hail", 99: "a thunderstorm with hail"}
+
+
+def weather(city="", day_="today"):
+    city = city or CFG.get("city", "Moscow")
+    g = requests.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": city, "count": 1},
+                     timeout=8).json().get("results")
+    if not g:
+        return f"I don't know where {city} is."
+    g = g[0]
+    w = requests.get("https://api.open-meteo.com/v1/forecast", timeout=8, params={
+        "latitude": g["latitude"], "longitude": g["longitude"], "timezone": "auto", "forecast_days": 3,
+        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+        "daily": "temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max"}).json()
+    d = planner.day(day_)
+    i = max(0, min(2, (d - dt.date.today()).days))
+    dl = w["daily"]
+    out = (f"{g['name']} {'today' if i == 0 else d.strftime('%A')}: {WMO.get(dl['weather_code'][i], 'mixed')}, "
+           f"{round(dl['temperature_2m_min'][i])} to {round(dl['temperature_2m_max'][i])} degrees, "
+           f"{dl['precipitation_probability_max'][i]}% chance of rain or snow")
+    if i == 0:
+        c = w["current"]
+        out += f". Right now {round(c['temperature_2m'])}, feels like {round(c['apparent_temperature'])}"
+    return out + "."
+
+
+def spotify(query):
+    try:
+        os.startfile("spotify:search:" + quote_plus(query).replace("+", "%20")) if WIN else None
+    except OSError:
+        webbrowser.open("https://open.spotify.com/search/" + quote_plus(query))
+    return f"Searching {query} on Spotify. Hit play on the top result."
+
+
+def read_clipboard():
+    if not WIN:
+        return "No clipboard here."
+    out = subprocess.run(["powershell", "-NoProfile", "-Command", "Get-Clipboard -Raw"], capture_output=True,
+                         text=True, encoding="utf-8", timeout=10, creationflags=NOWIN).stdout.strip()
+    return "Clipboard: " + out[:4000] if out else "Clipboard is empty."
+
+
+def type_text(text):
+    if not WIN:
+        return "Can't type here."
+    p = subprocess.run(["powershell", "-NoProfile", "-Command", "$input | Set-Clipboard"], input=text, text=True,
+                       encoding="utf-8", timeout=10, creationflags=NOWIN)
+    time.sleep(0.3)
+    user32.keybd_event(0x11, 0, 0, 0)
+    user32.keybd_event(0x56, 0, 0, 0)
+    user32.keybd_event(0x56, 0, 2, 0)
+    user32.keybd_event(0x11, 0, 2, 0)
+    return "Typed it."
+
+
+def note(text):
+    p = os.path.join(planner.DATA, "notes.md")
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(f"- {dt.datetime.now():%d %b %H:%M} {text}\n")
+    return "Noted."
+
+
+def read_notes(last=10):
+    p = os.path.join(planner.DATA, "notes.md")
+    if not os.path.exists(p):
+        return "No notes yet."
+    lines = open(p, encoding="utf-8").read().strip().splitlines()
+    return "Notes: " + " | ".join(lines[-planner.num(last, 10):])
+
+
+def codeforces(count=3):
+    r = requests.get("https://codeforces.com/api/contest.list", params={"gym": "false"}, timeout=10).json()
+    up = sorted((c for c in r.get("result", []) if c["phase"] == "BEFORE"), key=lambda c: c["startTimeSeconds"])
+    if not up:
+        return "No upcoming Codeforces contests listed."
+    out = []
+    for c in up[:planner.num(count, 3)]:
+        t = dt.datetime.fromtimestamp(c["startTimeSeconds"])
+        out.append(f"{c['name']} on {t:%a %d %b at %H:%M} ({c['durationSeconds'] // 60} min)")
+    return "Upcoming: " + "; ".join(out)
+
+
+def remind_at(time_, text, day_="today"):
+    d = planner.day(day_)
+    m = planner.tm(time_.replace(".", ":") if (":" in time_ or "." in time_) else time_ + ":00")
+    when = dt.datetime.combine(d, dt.time(m // 60, m % 60))
+    if when <= dt.datetime.now():
+        if day_ in ("", "today"):
+            when += dt.timedelta(days=1)
+        else:
+            return "That time's already passed."
+    rs = planner.load("reminders.json", [])
+    rs.append({"at": when.strftime("%Y-%m-%d %H:%M"), "text": text})
+    planner.save("reminders.json", rs)
+    return f"I'll remind you {when:%a at %H:%M}: {text}."
+
+
+def due_reminders(now=None):
+    now = (now or dt.datetime.now()).strftime("%Y-%m-%d %H:%M")
+    rs = planner.load("reminders.json", [])
+    due = [r for r in rs if r["at"] <= now]
+    if due:
+        planner.save("reminders.json", [r for r in rs if r["at"] > now])
+    return [r["text"] for r in due]
+
+
 # ---------- registry ----------
 
 def tool(_n, _d, _r=(), **props):
@@ -277,6 +389,16 @@ TOOLS = [
          day_=DATE),
     tool("show_plan", "Read out the plan for a day", day_=DATE),
     tool("set_alarm", "Set the phone alarm for a day, or 'off'", ["time"], time="HH:MM or off", day_=DATE),
+    tool("weather", "Weather now or for today/tomorrow/a weekday", city="city (default his home city)", day_=DATE),
+    tool("spotify", "Find a song, artist or playlist in Spotify", ["query"], query="what to play"),
+    tool("read_clipboard", "Read what he copied, e.g. to explain/summarise/fix it"),
+    tool("type_text", "Type text into whatever app he has focused (dictation, writing a reply)", ["text"],
+         text="exact text to type"),
+    tool("note", "Save a quick note", ["text"], text="the note"),
+    tool("read_notes", "Read back recent notes", last="#how many"),
+    tool("codeforces", "Upcoming Codeforces contests", count="#how many"),
+    tool("remind_at", "Remind him at a clock time", ["time_", "text"], time_="HH:MM", text="what to remind",
+         day_=DATE),
 ]
 FUNCS = {"open_app": open_app, "close_app": close_app, "open_website": open_website, "web_search": web_search,
          "youtube": youtube, "media": media, "volume": volume, "power": power, "screenshot": screenshot,
@@ -284,7 +406,9 @@ FUNCS = {"open_app": open_app, "close_app": close_app, "open_website": open_webs
          "run_routine": run_routine, "update_jarvis": update_jarvis, "add_task": planner.add_task, "list_tasks": planner.list_tasks,
          "done_task": planner.done_task, "remove_task": planner.remove_task, "add_event": planner.add_event,
          "remove_event": planner.remove_event, "plan_day": planner.plan_day, "show_plan": planner.show_plan,
-         "set_alarm": planner.set_alarm, "get_time": get_time}
+         "set_alarm": planner.set_alarm, "get_time": get_time,
+         "weather": weather, "spotify": spotify, "read_clipboard": read_clipboard, "type_text": type_text,
+         "note": note, "read_notes": read_notes, "codeforces": codeforces, "remind_at": remind_at}
 
 
 def run(name, args):
@@ -292,7 +416,7 @@ def run(name, args):
     if not f:
         return f"Unknown tool {name}."
     ok = inspect.signature(f).parameters
-    args = {("day_" if k == "day" else k): v for k, v in (args or {}).items()}
+    args = {({"day": "day_", "time": "time_"}.get(k, k) if k not in ok else k): v for k, v in (args or {}).items()}
     try:
         return str(f(**{k: v for k, v in args.items() if k in ok and v not in (None, "")}))
     except Exception as e:
@@ -316,6 +440,10 @@ FAST = [
     (r"(?:take a )?screenshot", lambda m: screenshot()),
     (r"what(?:'s| is) the time|what time is it", lambda m: get_time()),
     (r"(?:update yourself|check for updates|update)", lambda m: update_jarvis()),
+    (r"(?:what(?:'s| is) the )?weather(?: like)?(?: today| now)?", lambda m: weather()),
+    (r"(?:what(?:'s| is) the )?weather(?: like)? tomorrow", lambda m: weather("", "tomorrow")),
+    (r"(?:when(?:'s| is) the )?next (?:codeforces|cf) (?:contest|round)", lambda m: codeforces(1)),
+    (r"read (?:my )?notes", lambda m: read_notes()),
     (r"(?:never ?mind|cancel|nothing|stop)", lambda m: ""),
 ]
 
