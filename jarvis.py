@@ -275,10 +275,11 @@ BRIEF_RE = re.compile(r"(?:brief me|morning briefing|what(?:'s| is) my day(?: lo
 
 def briefing(brain):
     data = tools.briefing_data()
-    planner.save("briefed.json", str(dt.date.today()))
-    prompt = ("Give me my morning briefing from this data, as a short casual spoken rundown (4-6 sentences): "
-              "what's on today and when, anything due soon, important emails (only who/what, skip spam/promos), "
-              "weather in a few words, and a Codeforces contest only if it's within 2 days. Data:\n" + data)
+    planner.save("briefed_at.json", time.time())
+    prompt = ("I just turned on my PC. Give me my rundown from this data as a short casual spoken briefing "
+              "(4-7 sentences): homework/tasks due soon first, then today's schedule and plan with times, reminders, "
+              "important emails (only who/what, skip spam/promos), weather in a few words, and a Codeforces round "
+              "only if it's within 2 days. Don't invent anything not in the data. Data:\n" + data)
     try:
         return brain.ask(prompt)
     except Exception:
@@ -593,8 +594,13 @@ def worker(ui):
         BUSY["v"] = False
 
     print(f"ready in {time.time() - BOOT:.1f}s")
-    h = dt.datetime.now().hour
-    if CFG.get("morning_briefing", True) and 4 <= h < 13 and planner.load("briefed.json", "") != str(dt.date.today()):
+    fresh = "--restarted" not in sys.argv
+    if fresh:
+        opened = tools.run_startup()
+        if opened:
+            print("opened on startup:", opened)
+    last = planner.load("briefed_at.json", 0)
+    if fresh and CFG.get("morning_briefing", True) and time.time() - last > CFG.get("briefing_gap_hours", 3) * 3600:
         ui.state("thinking")
         ui.reply("Getting your day ready...")
         speak(briefing(brain))

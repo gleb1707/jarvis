@@ -34,10 +34,14 @@ Testing without voice: `python jarvis.py --text` in a terminal.
 3. Tray → Settings → fill in `"email": {"address": "you@gmail.com", "app_password": "xxxx xxxx xxxx xxxx"}` → save → restart Jarvis.
 Jarvis only reads (never sends or deletes). Your password stays in your local config.json, never on GitHub.
 
-## Morning briefing
+## When your PC starts
 
-The first time Jarvis starts before 1pm each day it tells you your plan, what's due, important emails, weather
-and any Codeforces round coming up. Any time: "brief me" / "what's my day look like".
+Jarvis opens your startup list, then tells you homework/tasks due, today's schedule and plan, reminders,
+important emails, weather and any Codeforces round coming up (at most once every 3 hours).
+- "Open the Purdue portal on startup" / "open github.com/... on startup" / "stop opening Discord on startup"
+- "What opens on startup?"
+- Any time: "brief me" / "what's my day look like".
+- Homework: "add physics homework, questions 1 to 12, due Friday".
 
 ## Updates
 
