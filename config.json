@@ -28,6 +28,8 @@
   "voice_rate": "+10%",
   "voice_volume": 80,
   "screen_audio": "strict",
+  "voice_lock": true,
+  "verifier_threshold": 0.3,
   "language": "en",
   "whisper_model": "distil-small.en",
   "wake_sensitivity": 0.4,

@@ -430,12 +430,13 @@ class Ears:
         print("loading whisper...")
         from faster_whisper import WhisperModel
         self.np, self.sd, self.ui = np, sd, ui
+        self.Model = Model
         try:
-            self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+            self.load_wake()
         except Exception:
             print("downloading wake word model...")
             download_models(["hey_jarvis"])
-            self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
+            self.load_wake()
         print("wake word ok")
         self.stt, self.stt_name, self.stt_ready = None, None, threading.Event()
         self.WM = WhisperModel
@@ -446,6 +447,91 @@ class Ears:
                                      callback=lambda d, *_: self.q.put(d[:, 0].copy()))
         self.stream.start()
         print("mic ok")
+
+    VOICE = os.path.join(planner.DATA, "voice")
+    VERIFIER = os.path.join(planner.DATA, "voice", "verifier.pkl")
+
+    def wake_path(self):
+        import openwakeword
+        return next(p for p in openwakeword.get_pretrained_model_paths("onnx") if "hey_jarvis" in os.path.basename(p))
+
+    def load_wake(self):
+        path = self.wake_path()
+        kw = {}
+        if CFG.get("voice_lock", True) and os.path.exists(self.VERIFIER):
+            key = os.path.splitext(os.path.basename(path))[0]
+            kw = {"custom_verifier_models": {key: self.VERIFIER},
+                  "custom_verifier_threshold": CFG.get("verifier_threshold", 0.3)}
+        self.oww = self.Model(wakeword_models=[path], inference_framework="onnx", **kw)
+        self.locked = bool(kw)
+        print("wake word loaded", "(voice ID on)" if self.locked else "(anyone)")
+
+    def record(self, seconds):
+        self.drain()
+        frames, end = [], time.time() + seconds
+        while time.time() < end:
+            try:
+                f = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            frames.append(f)
+            self.ui.level(self.rms(f))
+        return self.np.concatenate(frames) if frames else self.np.zeros(0, dtype=self.np.int16)
+
+    @staticmethod
+    def save_wav(path, audio):
+        import wave
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(audio.astype("int16").tobytes())
+
+    def enroll(self, say):
+        import shutil
+        from openwakeword.custom_verifier_model import train_custom_verifier
+        d = self.VOICE
+        shutil.rmtree(d, ignore_errors=True)
+        os.makedirs(os.path.join(d, "pos"))
+        os.makedirs(os.path.join(d, "neg"))
+        say("Let's learn your voice. After each beep, say Hey Jarvis, normal volume.")
+        pos = []
+        for i in range(5):
+            time.sleep(0.4)
+            self.beep()
+            time.sleep(0.15)
+            a = self.record(2.2)
+            p = os.path.join(d, "pos", f"{i}.wav")
+            self.save_wav(p, a)
+            pos.append(p)
+        say("Nice. Now just talk normally about anything for ten seconds, starting after the beep.")
+        self.beep()
+        time.sleep(0.15)
+        a = self.record(10)
+        neg = []
+        for i in range(0, len(a) - 16000, 32000):
+            p = os.path.join(d, "neg", f"me_{i}.wav")
+            self.save_wav(p, a[i:i + 48000])
+            neg.append(p)
+        say("Last one. Play a video or a lesson out loud for ten seconds and stay quiet. Go after the beep.")
+        self.beep()
+        time.sleep(0.15)
+        a = self.record(10)
+        for i in range(0, len(a) - 16000, 32000):
+            p = os.path.join(d, "neg", f"pc_{i}.wav")
+            self.save_wav(p, a[i:i + 48000])
+            neg.append(p)
+        say("Got it, give me a sec.")
+        try:
+            train_custom_verifier(pos, neg, self.VERIFIER, self.wake_path(), inference_framework="onnx")
+        except Exception as e:
+            print("voice training failed:", repr(e))
+            return ("Hmm, I couldn't catch your Hey Jarvis clearly enough. Try learn my voice again, "
+                    "a bit closer to the mic.")
+        CFG["voice_lock"] = True
+        tools.save_cfg("voice_lock")
+        self.load_wake()
+        return "Done. I'll only wake up for your voice now. Say listen to anyone if you want to turn that off."
 
     def load_stt(self):
         want = CFG["whisper_model"]
@@ -929,6 +1015,10 @@ def worker(ui):
         ui.state("idle")
         if not follow:
             a = ears.wait()
+            if a == "__ENROLL__":
+                BUSY["v"] = True
+                speak(ears.enroll(speak))
+                continue
             if a:
                 speak(a)
                 continue
@@ -954,6 +1044,23 @@ def worker(ui):
             BUSY["v"] = False
             continue
         ui.heard(text)
+        if re.search(r"\b(learn|train|remember|recogni[sz]e) my voice\b", text, re.I):
+            speak(ears.enroll(speak))
+            follow = False
+            continue
+        lock = re.search(r"\b(only listen to me|just listen to me|voice (?:id|lock) on|listen to anyone|"
+                         r"listen to everyone|voice (?:id|lock) off)\b", text, re.I)
+        if lock:
+            on = not re.search(r"anyone|everyone|off", lock.group(1), re.I)
+            if on and not os.path.exists(ears.VERIFIER):
+                speak("I don't know your voice yet. Say learn my voice first.")
+            else:
+                CFG["voice_lock"] = on
+                tools.save_cfg("voice_lock")
+                ears.load_wake()
+                speak("Okay, only you can wake me now." if on else "Okay, anyone can wake me now.")
+            follow = False
+            continue
         t1 = time.time()
         sp = mouth.stream()
         feed = Feed(sp)
@@ -1040,6 +1147,7 @@ def main():
     tray.setToolTip("Jarvis")
     m = QMenu()
     m.addAction("Talk", click)
+    m.addAction("Learn my voice", lambda: WORKER["ears"].ann.put("__ENROLL__") if "ears" in WORKER else None)
     m.addAction("Show / hide orb", lambda: h.setVisible(not h.isVisible()))
     mu = m.addAction("Mute mic")
     mu.setCheckable(True)
