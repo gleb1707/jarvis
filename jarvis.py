@@ -436,18 +436,42 @@ class Ears:
             print("downloading wake word model...")
             download_models(["hey_jarvis"])
             self.oww = Model(wakeword_models=["hey_jarvis"], inference_framework="onnx")
-        print("wake word ok, loading speech model...")
-        try:
-            self.stt = WhisperModel(CFG["whisper_model"], device="cpu", compute_type="int8", local_files_only=True)
-        except Exception:
-            print("downloading speech model...")
-            self.stt = WhisperModel(CFG["whisper_model"], device="cpu", compute_type="int8")
+        print("wake word ok")
+        self.stt, self.stt_name, self.stt_ready = None, None, threading.Event()
+        self.WM = WhisperModel
+        threading.Thread(target=self.load_stt, daemon=True).start()
         self.q, self.ann, self.click = queue.Queue(), queue.Queue(), threading.Event()
         self.muted, self.noise = False, 0.005
         self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280,
                                      callback=lambda d, *_: self.q.put(d[:, 0].copy()))
         self.stream.start()
         print("mic ok")
+
+    def load_stt(self):
+        want = CFG["whisper_model"]
+        t = time.time()
+        for name in [want] + [m for m in ("small.en", "distil-small.en", "base.en", "small", "base") if m != want]:
+            try:
+                self.stt = self.WM(name, device="cpu", compute_type="int8", local_files_only=True)
+                self.stt_name = name
+                break
+            except Exception:
+                continue
+        if self.stt:
+            self.stt_ready.set()
+            print(f"speech model {self.stt_name} ready in {time.time() - t:.1f}s")
+            if self.stt_name == want:
+                return
+        print(f"downloading speech model {want} in the background...")
+        if not self.stt:
+            self.ui.reply("First start: downloading my speech model (keep VPN on)...")
+        try:
+            m = self.WM(want, device="cpu", compute_type="int8")
+            self.stt, self.stt_name = m, want
+            print(f"speech model {want} downloaded and switched")
+        except Exception as e:
+            print("speech model download failed:", e)
+        self.stt_ready.set()
 
     def rms(self, f):
         x = f.astype(self.np.float32) / 32768
@@ -499,6 +523,8 @@ class Ears:
         return self.np.concatenate(frames).astype(self.np.float32) / 32768 if frames else None
 
     def text(self, audio):
+        if not self.stt_ready.wait(120) or not self.stt:
+            return ""
         hint = ("Jarvis, Gleb. Codeforces, Learning Lab, VS Code, Spotify, YouTube, Telegram, Discord, Onshape, "
                 "physics, maths, further maths, FP2, German, homework, Purdue, HKUST. " + CFG.get("extra_words", ""))
         segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 1),
