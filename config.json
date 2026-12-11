@@ -30,6 +30,7 @@
   "voice_volume": 80,
   "screen_audio": "strict",
   "voice_lock": true,
+  "mic_device": "",
   "verifier_threshold": 0.3,
   "language": "en",
   "whisper_model": "small.en",

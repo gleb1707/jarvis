@@ -453,10 +453,7 @@ class Ears:
         threading.Thread(target=self.load_stt, daemon=True).start()
         self.q, self.ann, self.click = queue.Queue(), queue.Queue(), threading.Event()
         self.muted, self.noise = False, 0.005
-        self.stream = sd.InputStream(samplerate=16000, channels=1, dtype="int16", blocksize=1280,
-                                     callback=lambda d, *_: self.q.put(d[:, 0].copy()))
-        self.stream.start()
-        print("mic ok")
+        self.open_mic()
 
     VOICE = os.path.join(planner.DATA, "voice")
     VERIFIER = os.path.join(planner.DATA, "voice", "verifier.pkl")
@@ -571,6 +568,46 @@ class Ears:
             print("speech model download failed:", e)
         self.stt_ready.set()
 
+    def mics(self):
+        out = []
+        try:
+            apis = self.sd.query_hostapis()
+            for i, d in enumerate(self.sd.query_devices()):
+                if d["max_input_channels"] > 0:
+                    out.append((i, d["name"], apis[d["hostapi"]]["name"]))
+        except Exception as e:
+            print("couldn't list mics:", e)
+        return out
+
+    def open_mic(self):
+        want = (CFG.get("mic_device") or "").lower()
+        dev = None
+        if want:
+            for i, name, api in self.mics():
+                if want in name.lower() and api.startswith("MME"):
+                    dev = i
+                    break
+            if dev is None:
+                for i, name, api in self.mics():
+                    if want in name.lower():
+                        dev = i
+                        break
+        try:
+            if getattr(self, "stream", None):
+                self.stream.stop()
+                self.stream.close()
+        except Exception:
+            pass
+        self.stream = self.sd.InputStream(device=dev, samplerate=16000, channels=1, dtype="int16", blocksize=1280,
+                                          callback=lambda d, *_: self.q.put(d[:, 0].copy()))
+        self.stream.start()
+        try:
+            info = self.sd.query_devices(dev if dev is not None else self.sd.default.device[0])
+            self.mic_name = info["name"]
+        except Exception:
+            self.mic_name = "default"
+        print("mic:", self.mic_name, "| all mics:", [n for _, n, a in self.mics() if a.startswith("MME")])
+
     def rms(self, f):
         x = f.astype(self.np.float32) / 32768
         return float(self.np.sqrt((x * x).mean()))
@@ -623,8 +660,14 @@ class Ears:
     def text(self, audio):
         if not self.stt_ready.wait(120) or not self.stt:
             return ""
-        hint = ("Jarvis, Gleb. Codeforces, Learning Lab, VS Code, Spotify, YouTube, Telegram, Discord, Onshape, "
-                "physics, maths, further maths, FP2, German, homework, Purdue, HKUST. " + CFG.get("extra_words", ""))
+        try:
+            self.save_wav(os.path.join(planner.DATA, "last_heard.wav"), (audio * 32767).clip(-32768, 32767))
+            peak = float(abs(audio).max()) if len(audio) else 0
+            print(f"clip {len(audio) / 16000:.1f}s, peak {peak:.2f}" + ("  <- very quiet, check mic" if peak < 0.05 else "")
+                  + ("  <- clipping/distorted" if peak > 0.98 else ""))
+        except Exception:
+            pass
+        hint = (CFG.get("extra_words", "") or "").strip() or None
         segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 2),
                                       vad_filter=True, initial_prompt=hint, condition_on_previous_text=False,
                                       without_timestamps=True, vad_parameters={"min_silence_duration_ms": 500})
@@ -1167,6 +1210,27 @@ def main():
     tray.setToolTip("Jarvis")
     m = QMenu()
     m.addAction("Talk", click)
+    micm = m.addMenu("Microphone")
+
+    def fill_mics():
+        micm.clear()
+        e = WORKER.get("ears")
+        if not e:
+            micm.addAction("(still loading)")
+            return
+        cur = getattr(e, "mic_name", "")
+        seen = set()
+        for i, name, api in e.mics():
+            if not api.startswith("MME") or name in seen:
+                continue
+            seen.add(name)
+            a = micm.addAction(("✓ " if name == cur else "   ") + name)
+            a.triggered.connect(lambda _=False, n=name: (CFG.__setitem__("mic_device", n), tools.save_cfg("mic_device"),
+                                                          WORKER["ears"].open_mic()))
+    micm.aboutToShow.connect(fill_mics)
+    m.addAction("Play what Jarvis last heard",
+                lambda: os.startfile(os.path.join(planner.DATA, "last_heard.wav"))
+                if os.path.exists(os.path.join(planner.DATA, "last_heard.wav")) else None)
     m.addAction("Learn my voice", lambda: WORKER["ears"].ann.put("__ENROLL__") if "ears" in WORKER else None)
     m.addAction("Show / hide orb", lambda: h.setVisible(not h.isVisible()))
     mu = m.addAction("Mute mic")
