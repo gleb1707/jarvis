@@ -15,6 +15,7 @@ MIGRATIONS = {
     4: {"whisper_model": "small.en", "silence_seconds": 1.0, "wake_sensitivity": 0.4},
     5: {"whisper_model": "distil-small.en", "stt_beam": 1, "silence_seconds": 0.8, "router": True,
         "fast_model": "haiku", "smart_model": "sonnet"},
+    6: {"whisper_model": "small.en", "stt_beam": 4},
     3: {"homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments"},
 }
 if CFG.get("_migrated", 1) < max(MIGRATIONS):
@@ -34,10 +35,11 @@ if CFG.get("_migrated", 1) < max(MIGRATIONS):
 
 if CFG.get("fast_mode", True):
     if CFG.get("whisper_model") in ("small", "base"):
-        CFG["whisper_model"] = "distil-small.en"
+        CFG["whisper_model"] = "small.en"
 
 
 PROMPT = """You are Jarvis, {name}'s assistant, running locally on his Windows PC.
+His words come through speech-to-text and names/brands are often misheard; guess what he meant from context.
 You're his chill, sharp friend, not a butler. Talk casual and natural like a mate his age: relaxed, a bit cheeky,
 quick jokes when they fit, call him {name} or nothing (never "sir"). Light swearing is fine if he swears first.
 Still be genuinely useful and accurate; drop the jokes when he's stressed or asks something serious.
@@ -118,6 +120,11 @@ You act ONLY by replying with ONE JSON object and nothing else, no code fences:
   2-4 word heads-up like "Checking." or empty.
 - "say" is spoken aloud: usually 1-2 short sentences (longer only if he asks you to explain), no markdown, no lists, no emoji.
 - Think properly before answering hard questions (maths, physics, code, facts). Be right first, short second.
+- His words reach you through speech-to-text, which often mishears names, brands, products and tech words
+  (e.g. "CNN but to Procos" when he asked about "CMF Buds 2 Pro"). Work out what he most likely meant from the
+  sounds and context and just answer that. Only if you genuinely can't tell, ask "did you mean X?".
+- For prices, specs, news or anything current, use WebSearch, and give prices in the currency he'd use (rubles
+  if it's a Russian shop, otherwise say the currency).
 - Set "wait": true only when you need the tools' results before answering (list_tasks, plan_day, show_plan,
   look_at_screen, anything you must read back). I'll send the results and you reply with JSON again.
 - No action needed: "actions": [].
@@ -352,7 +359,8 @@ class ClaudeBrain:
 
 HARD_RE = re.compile(r"\b(explain|why|how (?:does|do|did|is|are|to|would|can)|solve|calculate|prove|derive|integral|"
                      r"equation|physics|math|maths|chemistry|code|debug|error|bug|write|essay|draft|compare|analy|"
-                     r"summari|email|homework|screen|clipboard|plan|schedule|teach|difference between|what if)", re.I)
+                     r"summari|email|homework|screen|clipboard|plan|schedule|teach|difference between|what if|how much|price|cost|"
+                     r"buy|worth|best|review|news|latest|vs|versus|recommend)", re.I)
 
 
 class Router:
