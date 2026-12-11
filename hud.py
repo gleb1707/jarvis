@@ -38,6 +38,7 @@ class Hud(QWidget):
         self.hide_after, self.pres = hide_after, 1.0
         self.col = list(COL["loading"])
         self.on_click, self.on_mute, self.drag, self.moved, self.muted = on_click, on_mute, None, False, False
+        self.on_volume = None
         self.b = Bridge()
         self.b.state.connect(self.set_state)
         self.b.heard.connect(lambda t: self.set_text("heard_t", t))
@@ -173,6 +174,10 @@ class Hud(QWidget):
         elif e.button() == Qt.RightButton:
             m = QMenu(self)
             mute = m.addAction("Unmute mic" if self.muted else "Mute mic")
+            if self.on_volume:
+                vm = m.addMenu("Voice volume")
+                for lv in (25, 50, 75, 100):
+                    vm.addAction(f"{lv}%", lambda lv=lv: self.on_volume(lv))
             m.addAction("Quit Jarvis", lambda: (QApplication.quit(), os._exit(0)))
             if m.exec_(e.globalPos()) == mute:
                 self.muted = not self.muted

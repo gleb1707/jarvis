@@ -155,6 +155,32 @@ def power(action):
     return f"Unknown power action {action}."
 
 
+def save_cfg():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"), encoding="utf-8") as f:
+            disk = json.load(f)
+        disk["voice_volume"] = CFG.get("voice_volume", 80)
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"), "w", encoding="utf-8") as f:
+            json.dump(disk, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        print("couldn't save volume:", e)
+
+
+def voice_volume(action="set", level=None):
+    v = planner.num(CFG.get("voice_volume", 80), 80)
+    a = (action or "set").lower()
+    if a in ("up", "louder"):
+        v += planner.num(level, 20) or 20
+    elif a in ("down", "quieter", "softer"):
+        v -= planner.num(level, 20) or 20
+    else:
+        v = planner.num(level, v)
+    v = max(5, min(100, v))
+    CFG["voice_volume"] = v
+    save_cfg()
+    return f"Voice at {v} percent."
+
+
 def grab(all_screens=False):
     from PIL import ImageGrab
     return ImageGrab.grab(all_screens=all_screens)
@@ -540,6 +566,8 @@ TOOLS = [
     tool("web_search", "Search the web in the browser", ["query"], query="search query"),
     tool("youtube", "Search/play something on YouTube", ["query"], query="what to find"),
     tool("media", "Control music/video playback", ["action"], action="play_pause, next, previous or stop"),
+    tool("voice_volume", "Change how loud YOUR (Jarvis's) voice is, not the PC volume", ["action"],
+         action="up, down or set", level="#percent for set, or step"),
     tool("volume", "Change system volume", ["action"], action="up, down, mute or set", level="#percent for set, or step size"),
     tool("power", "Lock, sleep, shut down or restart the PC, or cancel a shutdown", ["action"],
          action="lock, sleep, shutdown, restart or cancel"),
@@ -586,7 +614,7 @@ TOOLS = [
          day_=DATE),
 ]
 FUNCS = {"open_app": open_app, "close_app": close_app, "open_website": open_website, "web_search": web_search,
-         "youtube": youtube, "media": media, "volume": volume, "power": power, "screenshot": screenshot,
+         "youtube": youtube, "media": media, "volume": volume, "voice_volume": voice_volume, "power": power, "screenshot": screenshot,
          "look_at_screen": look_at_screen, "set_timer": set_timer, "remember": remember, "forget": forget,
          "run_routine": run_routine, "update_jarvis": update_jarvis, "add_task": planner.add_task, "list_tasks": planner.list_tasks,
          "done_task": planner.done_task, "remove_task": planner.remove_task, "add_event": planner.add_event,
@@ -625,6 +653,9 @@ FAST = [
     (r"(?:play|pause|resume|stop)(?: the)?(?: music| song| video)?", lambda m: media("play_pause")),
     (r"(?:next|skip)(?: song| track| video)?", lambda m: media("next")),
     (r"(?:previous|last)(?: song| track)?", lambda m: media("previous")),
+    (r"(?:talk|speak|be) (?:a bit |a little |way )?(louder|quieter|softer)", lambda m: voice_volume(m[1])),
+    (r"(?:turn )?(?:your|jarvis|jarvis's|jarvis'?) (?:voice|volume)(?: volume)? (up|down)", lambda m: voice_volume(m[1])),
+    (r"(?:set )?(?:your|jarvis|jarvis's|jarvis'?) (?:voice|volume)(?: volume)? (?:to )?(\d+)(?: percent)?", lambda m: voice_volume("set", m[1])),
     (r"(?:volume up|louder|turn it up)", lambda m: volume("up")),
     (r"(?:volume down|quieter|turn it down)", lambda m: volume("down")),
     (r"(?:mute|unmute)", lambda m: volume("mute")),

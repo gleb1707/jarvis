@@ -508,7 +508,7 @@ class Ears:
     def beep(self):
         if CFG["beep"]:
             t = self.np.linspace(0, 0.09, int(24000 * 0.09), False)
-            self.sd.play((self.np.sin(2 * self.np.pi * 1046 * t) * 0.18 * self.np.hanning(len(t))).astype(self.np.float32), 24000)
+            self.sd.play((self.np.sin(2 * self.np.pi * 1046 * t) * 0.18 * CFG.get("voice_volume", 80) / 100 * self.np.hanning(len(t))).astype(self.np.float32), 24000)
 
 
 class Mouth:
@@ -573,6 +573,7 @@ class Mouth:
         return [p for p in parts if p]
 
     def play(self, a, sr):
+        a = a * (max(0, min(100, CFG.get("voice_volume", 80))) / 100.0)
         self.sd.play(a, sr)
         t0 = time.time()
         while time.time() - t0 < len(a) / sr:
@@ -968,6 +969,7 @@ def main():
             WORKER["ears"].muted = m
 
     h = hud.Hud(click, mute, CFG.get("taskbar_icon", True), CFG.get("orb_size", 0.8), CFG.get("hide_after_seconds", 8))
+    h.on_volume = lambda lv: tools.voice_volume("set", lv)
     h.show()
 
     tray = QSystemTrayIcon(icon)
@@ -978,6 +980,9 @@ def main():
     mu = m.addAction("Mute mic")
     mu.setCheckable(True)
     mu.toggled.connect(lambda v: (setattr(h, "muted", v), mute(v)))
+    vm = m.addMenu("Voice volume")
+    for lv in (25, 50, 75, 100):
+        vm.addAction(f"{lv}%", lambda lv=lv: tools.voice_volume("set", lv))
     m.addSeparator()
     m.addAction("Today's plan", lambda: webbrowser.open(f"http://localhost:{CFG['server_port']}/plan"))
     m.addAction("Settings", lambda: os.startfile(os.path.join(ROOT, "config.json")))
