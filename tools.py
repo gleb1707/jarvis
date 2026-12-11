@@ -155,11 +155,12 @@ def power(action):
     return f"Unknown power action {action}."
 
 
-def save_cfg():
+def save_cfg(*keys):
     try:
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"), encoding="utf-8") as f:
             disk = json.load(f)
-        disk["voice_volume"] = CFG.get("voice_volume", 80)
+        for k in keys or ("voice_volume",):
+            disk[k] = CFG.get(k)
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json"), "w", encoding="utf-8") as f:
             json.dump(disk, f, indent=2, ensure_ascii=False)
     except Exception as e:
@@ -177,8 +178,60 @@ def voice_volume(action="set", level=None):
         v = planner.num(level, v)
     v = max(5, min(100, v))
     CFG["voice_volume"] = v
-    save_cfg()
+    save_cfg("voice_volume")
     return f"Voice at {v} percent."
+
+
+# ---------- is the PC itself playing sound? ----------
+
+PC_AUDIO = {"peak": 0.0, "ok": None}
+
+
+def _meter():
+    import comtypes
+    from comtypes import CLSCTX_ALL
+    from pycaw.pycaw import AudioUtilities, IAudioMeterInformation
+    comtypes.CoInitialize()
+    dev = AudioUtilities.GetSpeakers()
+    raw = getattr(dev, "_dev", dev)
+    return raw.Activate(IAudioMeterInformation._iid_, CLSCTX_ALL, None).QueryInterface(IAudioMeterInformation)
+
+
+def watch_pc_audio():
+    if not WIN:
+        return
+    try:
+        m = _meter()
+        PC_AUDIO["ok"] = True
+    except Exception as e:
+        PC_AUDIO["ok"] = False
+        print("can't watch PC audio (screen-audio filter off):", e)
+        return
+    while True:
+        try:
+            PC_AUDIO["peak"] = float(m.GetPeakValue())
+        except Exception:
+            try:
+                m = _meter()
+            except Exception:
+                pass
+        time.sleep(0.15)
+
+
+def pc_playing():
+    return PC_AUDIO["peak"] > CFG.get("pc_audio_threshold", 0.03)
+
+
+def screen_audio(mode):
+    md = (mode or "").lower()
+    md = {"off": "ignore", "block": "ignore", "on": "normal", "listen": "normal"}.get(md, md)
+    if md not in ("strict", "ignore", "normal"):
+        return "Modes are strict, ignore or normal."
+    CFG["screen_audio"] = md
+    save_cfg("screen_audio")
+    return {"strict": "Got it, I'll only react to a clear Hey Jarvis while your PC is playing stuff.",
+            "ignore": "Got it, I won't listen while your PC is playing sound.",
+            "normal": "Back to normal listening."}[md]
 
 
 def grab(all_screens=False):
@@ -566,6 +619,8 @@ TOOLS = [
     tool("web_search", "Search the web in the browser", ["query"], query="search query"),
     tool("youtube", "Search/play something on YouTube", ["query"], query="what to find"),
     tool("media", "Control music/video playback", ["action"], action="play_pause, next, previous or stop"),
+    tool("screen_audio", "How to handle sound coming from his PC (videos, calls): strict = only clear 'Hey Jarvis', "
+                         "ignore = don't listen while PC plays sound, normal", ["mode"], mode="strict, ignore or normal"),
     tool("voice_volume", "Change how loud YOUR (Jarvis's) voice is, not the PC volume", ["action"],
          action="up, down or set", level="#percent for set, or step"),
     tool("volume", "Change system volume", ["action"], action="up, down, mute or set", level="#percent for set, or step size"),
@@ -614,7 +669,7 @@ TOOLS = [
          day_=DATE),
 ]
 FUNCS = {"open_app": open_app, "close_app": close_app, "open_website": open_website, "web_search": web_search,
-         "youtube": youtube, "media": media, "volume": volume, "voice_volume": voice_volume, "power": power, "screenshot": screenshot,
+         "youtube": youtube, "media": media, "volume": volume, "voice_volume": voice_volume, "screen_audio": screen_audio, "power": power, "screenshot": screenshot,
          "look_at_screen": look_at_screen, "set_timer": set_timer, "remember": remember, "forget": forget,
          "run_routine": run_routine, "update_jarvis": update_jarvis, "add_task": planner.add_task, "list_tasks": planner.list_tasks,
          "done_task": planner.done_task, "remove_task": planner.remove_task, "add_event": planner.add_event,
@@ -654,6 +709,11 @@ FAST = [
     (r"(?:next|skip)(?: song| track| video)?", lambda m: media("next")),
     (r"(?:previous|last)(?: song| track)?", lambda m: media("previous")),
     (r"(?:talk|speak|be) (?:a bit |a little |way )?(louder|quieter|softer)", lambda m: voice_volume(m[1])),
+    (r"(?:ignore|stop listening to|don'?t listen to) (?:my |the )?(?:screen|pc|computer|videos?)(?: audio| sound)?",
+     lambda m: screen_audio("ignore")),
+    (r"(?:listen to (?:my |the )?(?:screen|pc|computer)(?: audio| sound)? again|normal listening)",
+     lambda m: screen_audio("normal")),
+    (r"strict (?:listening|mode)", lambda m: screen_audio("strict")),
     (r"(?:turn )?(?:your|jarvis|jarvis's|jarvis'?) (?:voice|volume)(?: volume)? (up|down)", lambda m: voice_volume(m[1])),
     (r"(?:set )?(?:your|jarvis|jarvis's|jarvis'?) (?:voice|volume)(?: volume)? (?:to )?(\d+)(?: percent)?", lambda m: voice_volume("set", m[1])),
     (r"(?:volume up|louder|turn it up)", lambda m: volume("up")),

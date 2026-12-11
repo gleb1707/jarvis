@@ -9,3 +9,5 @@ faster-whisper
 edge-tts
 miniaudio
 pyttsx3
+pycaw; sys_platform == "win32"
+comtypes; sys_platform == "win32"

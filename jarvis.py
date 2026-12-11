@@ -467,7 +467,13 @@ class Ears:
             if self.muted:
                 continue
             self.noise = self.noise * 0.99 + min(self.rms(f), 0.05) * 0.01
-            if max(self.oww.predict(f).values()) > CFG["wake_sensitivity"]:
+            mode = CFG.get("screen_audio", "strict")
+            playing = mode != "normal" and tools.pc_playing()
+            if playing and mode == "ignore":
+                self.oww.reset()
+                continue
+            need = max(CFG["wake_sensitivity"], CFG.get("strict_sensitivity", 0.8)) if playing else CFG["wake_sensitivity"]
+            if max(self.oww.predict(f).values()) > need:
                 self.oww.reset()
                 return None
 
@@ -834,6 +840,7 @@ def worker(ui):
     tools.init(CFG, ears.ann.put)
     threading.Thread(target=clock, args=(ears.ann.put, ui), daemon=True).start()
     threading.Thread(target=auto_update, args=(ui,), daemon=True).start()
+    threading.Thread(target=tools.watch_pc_audio, daemon=True).start()
     if local:
         def warm():
             try:
@@ -980,6 +987,10 @@ def main():
     mu = m.addAction("Mute mic")
     mu.setCheckable(True)
     mu.toggled.connect(lambda v: (setattr(h, "muted", v), mute(v)))
+    sm = m.addMenu("PC audio (videos, calls)")
+    for md, label in (("strict", "Only a clear Hey Jarvis"), ("ignore", "Don't listen while PC plays sound"),
+                      ("normal", "Listen normally")):
+        sm.addAction(label, lambda md=md: tools.screen_audio(md))
     vm = m.addMenu("Voice volume")
     for lv in (25, 50, 75, 100):
         vm.addAction(f"{lv}%", lambda lv=lv: tools.voice_volume("set", lv))
