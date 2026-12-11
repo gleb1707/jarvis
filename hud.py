@@ -143,12 +143,15 @@ class Hud(QWidget):
 
     def draw_bubble(self, p, txt, cx, cy):
         a = int(255 * self.fade)
-        f = QFont("Comic Sans MS", 11)
-        f.setBold(True)
+        maxw, maxh = 250, CY - 48
+        for size in (11, 10, 9, 8, 7):
+            f = QFont("Comic Sans MS", size)
+            f.setBold(True)
+            fm = QFontMetrics(f)
+            br = fm.boundingRect(QRect(0, 0, maxw, 1000), Qt.TextWordWrap, txt)
+            if br.height() <= maxh - 18:
+                break
         p.setFont(f)
-        fm = QFontMetrics(f)
-        maxw = 250
-        br = fm.boundingRect(QRect(0, 0, maxw, 1000), Qt.TextWordWrap, txt)
         tw, th = min(maxw, br.width()) + 24, min(br.height() + 18, CY - 30)
         right, bottom = cx - 42, cy - 40
         x, y = max(4, right - tw), max(4, bottom - th)

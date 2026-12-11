@@ -560,7 +560,19 @@ class Mouth:
         p = self.cached(text)
         if os.path.exists(p):
             return np.load(p), 24000
-        try:
+        last = None
+        for attempt in range(2):
+            try:
+                return self.edge(text, p)
+            except Exception as e:
+                last = e
+                time.sleep(0.3)
+        print("online voice failed, using offline voice:", repr(last)[:150])
+        return self.offline(text)
+
+    def edge(self, text, p):
+        np = self.np
+        if True:
             import edge_tts, miniaudio
 
             async def go():
@@ -572,16 +584,25 @@ class Mouth:
             d = miniaudio.decode(asyncio.run(go()), nchannels=1, sample_rate=24000,
                                  output_format=miniaudio.SampleFormat.SIGNED16)
             a = np.array(d.samples, dtype=np.int16).astype(np.float32) / 32768
+            if not len(a):
+                raise RuntimeError("empty audio")
             if len(text) <= 60:
                 try:
                     np.save(p, a)
                 except Exception:
                     pass
             return a, 24000
-        except Exception as e:
-            print("online voice failed, using offline voice:", e)
+
+    def offline(self, text):
+        np = self.np
+        if True:
             import pyttsx3, wave, tempfile
-            p = os.path.join(tempfile.gettempdir(), "jarvis.wav")
+            try:
+                import comtypes
+                comtypes.CoInitialize()
+            except Exception:
+                pass
+            p = os.path.join(tempfile.gettempdir(), f"jarvis_{threading.get_ident()}.wav")
             eng = pyttsx3.init()
             eng.save_to_file(text, p)
             eng.runAndWait()
@@ -591,18 +612,24 @@ class Mouth:
 
     @staticmethod
     def chunks(text):
-        parts, cur = [], ""
-        for s in re.split(r"(?<=[.!?])\s+", text.strip()):
-            cur = (cur + " " + s).strip()
-            if len(cur) >= 25 or not parts:
-                parts.append(cur)
-                cur = ""
-        if cur:
-            if parts:
-                parts[-1] += " " + cur
+        parts = []
+        for x in re.split(r"(?<=[.!?])\s+", text.strip()):
+            x = x.strip()
+            if not x:
+                continue
+            if parts and (len(x) < 12 or len(parts[-1]) < 12):
+                parts[-1] += " " + x
             else:
-                parts.append(cur)
-        return [p for p in parts if p]
+                parts.append(x)
+        out = []
+        for p in parts:
+            while len(p) > 220:
+                cut = max(p.rfind(", ", 0, 200), p.rfind("; ", 0, 200))
+                cut = cut + 1 if cut > 60 else 200
+                out.append(p[:cut].strip())
+                p = p[cut:].strip()
+            out.append(p)
+        return out
 
     def play(self, a, sr):
         a = a * (max(0, min(100, CFG.get("voice_volume", 80))) / 100.0)
@@ -648,12 +675,13 @@ class Mouth:
 
 
 class Speech:
-    """Speaks text as it arrives: one thread makes audio, another plays it, so talking starts ASAP."""
+    """Speaks text as it arrives. Sentences are voiced in parallel, played in order, subtitles follow along."""
 
     def __init__(self, mouth, ui):
+        from concurrent.futures import ThreadPoolExecutor
         self.m, self.ui, self.t0, self.started, self.text = mouth, ui, time.time(), None, ""
-        self.tq, self.aq = queue.Queue(), queue.Queue(maxsize=4)
-        threading.Thread(target=self._gen, daemon=True).start()
+        self.pool = ThreadPoolExecutor(max_workers=3)
+        self.fq = queue.Queue()
         self.player = threading.Thread(target=self._play, daemon=True)
         self.player.start()
 
@@ -662,35 +690,33 @@ class Speech:
         if not text:
             return
         self.text = (self.text + " " + text).strip()
-        self.ui.reply(self.text)
         for c in self.m.chunks(text):
-            self.tq.put(c)
-
-    def _gen(self):
-        while True:
-            c = self.tq.get()
-            if c is None:
-                break
-            try:
-                self.aq.put(self.m.audio(c))
-            except Exception as e:
-                print("voice part failed:", e)
-        self.aq.put(None)
+            self.fq.put((c, self.pool.submit(self.m.audio, c)))
 
     def _play(self):
         while True:
-            it = self.aq.get()
+            it = self.fq.get()
             if it is None:
                 break
+            c, fut = it
+            try:
+                a, sr = fut.result(timeout=40)
+            except Exception as e:
+                print("voice part failed, skipping:", repr(e)[:200], "|", c[:60])
+                self.ui.reply(c)
+                time.sleep(min(4, 0.06 * len(c)))
+                continue
             if self.started is None:
                 self.started = time.time()
                 print(f"voice started {self.started - self.t0:.1f}s after reply began")
                 self.ui.state("speaking")
-            self.m.play(*it)
+            self.ui.reply(c)
+            self.m.play(a, sr)
 
     def finish(self):
-        self.tq.put(None)
+        self.fq.put(None)
         self.player.join()
+        self.pool.shutdown(wait=False)
 
 
 class Feed:
