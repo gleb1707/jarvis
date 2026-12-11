@@ -1,10 +1,11 @@
 {
   "name": "Gleb",
-  "_migrated": 6,
+  "_migrated": 7,
   "router": true,
   "fast_model": "haiku",
   "smart_model": "sonnet",
-  "stt_beam": 4,
+  "stt_beam": 2,
+  "min_confidence": -1.0,
   "homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments",
   "city": "Moscow",
   "morning_briefing": true,

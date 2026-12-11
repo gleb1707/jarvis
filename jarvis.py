@@ -16,6 +16,7 @@ MIGRATIONS = {
     5: {"whisper_model": "distil-small.en", "stt_beam": 1, "silence_seconds": 0.8, "router": True,
         "fast_model": "haiku", "smart_model": "sonnet"},
     6: {"whisper_model": "small.en", "stt_beam": 4},
+    7: {"stt_beam": 2},
     3: {"homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments"},
 }
 if CFG.get("_migrated", 1) < max(MIGRATIONS):
@@ -122,7 +123,8 @@ You act ONLY by replying with ONE JSON object and nothing else, no code fences:
 - Think properly before answering hard questions (maths, physics, code, facts). Be right first, short second.
 - His words reach you through speech-to-text, which often mishears names, brands, products and tech words
   (e.g. "CNN but to Procos" when he asked about "CMF Buds 2 Pro"). Work out what he most likely meant from the
-  sounds and context and just answer that. Only if you genuinely can't tell, ask "did you mean X?".
+  sounds and context and just answer that. NEVER ask "did you mean". If it's nonsense you can't make sense of
+  (background noise, a video, half a sentence), reply with "say": "" and no actions, so you stay quiet.
 - For prices, specs, news or anything current, use WebSearch, and give prices in the currency he'd use (rubles
   if it's a Russian shop, otherwise say the currency).
 - Set "wait": true only when you need the tools' results before answering (list_tasks, plan_day, show_plan,
@@ -546,7 +548,8 @@ class Ears:
         t = time.time()
         for name in [want] + [m for m in ("small.en", "distil-small.en", "base.en", "small", "base") if m != want]:
             try:
-                self.stt = self.WM(name, device="cpu", compute_type="int8", local_files_only=True)
+                self.stt = self.WM(name, device="cpu", compute_type="int8", local_files_only=True,
+                                   cpu_threads=CFG.get("stt_threads", min(8, os.cpu_count() or 4)))
                 self.stt_name = name
                 break
             except Exception:
@@ -560,7 +563,8 @@ class Ears:
         if not self.stt:
             self.ui.reply("First start: downloading my speech model (keep VPN on)...")
         try:
-            m = self.WM(want, device="cpu", compute_type="int8")
+            m = self.WM(want, device="cpu", compute_type="int8",
+                        cpu_threads=CFG.get("stt_threads", min(8, os.cpu_count() or 4)))
             self.stt, self.stt_name = m, want
             print(f"speech model {want} downloaded and switched")
         except Exception as e:
@@ -621,10 +625,18 @@ class Ears:
             return ""
         hint = ("Jarvis, Gleb. Codeforces, Learning Lab, VS Code, Spotify, YouTube, Telegram, Discord, Onshape, "
                 "physics, maths, further maths, FP2, German, homework, Purdue, HKUST. " + CFG.get("extra_words", ""))
-        segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 1),
+        segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 2),
                                       vad_filter=True, initial_prompt=hint, condition_on_previous_text=False,
-                                      vad_parameters={"min_silence_duration_ms": 500})
-        out = " ".join(s.text for s in segs).strip()
+                                      without_timestamps=True, vad_parameters={"min_silence_duration_ms": 500})
+        segs = list(segs)
+        if not segs:
+            return ""
+        conf = sum(x.avg_logprob for x in segs) / len(segs)
+        nosp = min(x.no_speech_prob for x in segs)
+        out = " ".join(x.text for x in segs).strip()
+        if conf < CFG.get("min_confidence", -1.0) or nosp > 0.6:
+            print(f"ignored unsure hearing (conf {conf:.2f}, no-speech {nosp:.2f}): {out}")
+            return ""
         return "" if out.lower().strip(" .!?") in ("", "you", "thank you", "thanks for watching", "bye") else out
 
     def drain(self):
