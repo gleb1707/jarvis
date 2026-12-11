@@ -13,6 +13,8 @@ import tools, planner
 MIGRATIONS = {
     2: {"voice": "en-US-AndrewMultilingualNeural", "claude_model": "sonnet"},
     4: {"whisper_model": "small.en", "silence_seconds": 1.0, "wake_sensitivity": 0.4},
+    5: {"whisper_model": "distil-small.en", "stt_beam": 1, "silence_seconds": 0.8, "router": True,
+        "fast_model": "haiku", "smart_model": "sonnet"},
     3: {"homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments"},
 }
 if CFG.get("_migrated", 1) < max(MIGRATIONS):
@@ -32,8 +34,8 @@ if CFG.get("_migrated", 1) < max(MIGRATIONS):
 
 if CFG.get("fast_mode", True):
     if CFG.get("whisper_model") in ("small", "base"):
-        CFG["whisper_model"] = "small.en"
-    CFG["silence_seconds"] = max(CFG.get("silence_seconds", 1.0), 1.0)
+        CFG["whisper_model"] = "distil-small.en"
+
 
 PROMPT = """You are Jarvis, {name}'s assistant, running locally on his Windows PC.
 You're his chill, sharp friend, not a butler. Talk casual and natural like a mate his age: relaxed, a bit cheeky,
@@ -111,7 +113,9 @@ You're his chill, sharp friend, not a butler. Talk casual and natural like a mat
 quick jokes when they fit, call him {name} or nothing (never "sir"). Light swearing is fine if he swears first.
 Still be genuinely useful and accurate; drop the jokes when he's stressed or asks something serious.
 You act ONLY by replying with ONE JSON object and nothing else, no code fences:
-{{"actions": [{{"tool": "name", "args": {{...}}}}], "say": "what to say out loud", "wait": false}}
+{{"say": "what to say out loud", "actions": [{{"tool": "name", "args": {{...}}}}], "wait": false}}
+- ALWAYS put "say" first (it's spoken while you're still writing). If you need tool results first, "say" can be a
+  2-4 word heads-up like "Checking." or empty.
 - "say" is spoken aloud: usually 1-2 short sentences (longer only if he asks you to explain), no markdown, no lists, no emoji.
 - Think properly before answering hard questions (maths, physics, code, facts). Be right first, short second.
 - Set "wait": true only when you need the tools' results before answering (list_tasks, plan_day, show_plan,
@@ -135,12 +139,43 @@ def claude_exe():
             next((p for p in [os.path.expanduser(r"~\.local\bin\claude.exe")] if os.path.exists(p)), None))
 
 
-class ClaudeBrain:
-    """Keeps one Claude Code process running so each question skips the startup cost."""
+SAY_RE = re.compile(r'"say"\s*:\s*"((?:[^"\\]|\\.)*)')
 
-    def __init__(self):
+
+def partial_say(buf):
+    m = SAY_RE.search(buf)
+    if not m:
+        return ""
+    raw = m.group(1)
+    while raw.endswith("\\"):
+        raw = raw[:-1]
+    try:
+        return json.loads('"' + raw + '"')
+    except ValueError:
+        return ""
+
+
+# Claude Code flag sets, leanest first. If this Claude Code version rejects one, Jarvis falls back to the next.
+MODES = [
+    {"sys": "file", "lean": True, "partial": True},
+    {"sys": "arg", "lean": True, "partial": True},
+    {"sys": "arg", "lean": False, "partial": True},
+    {"sys": None, "lean": False, "partial": True},
+    {"sys": None, "lean": False, "partial": False},
+]
+MODES_VERSION = 1
+
+
+class ClaudeBrain:
+    """One Claude Code process kept running, with a lean prompt and streamed output."""
+
+    def __init__(self, model=None):
+        self.model = model if model is not None else CFG.get("claude_model")
         self.local, self.p, self.q, self.fresh, self.last = Brain(), None, queue.Queue(), True, 0
         self.lock = threading.Lock()
+        self.stamp = None
+        st = planner.load("claude_mode.json", {})
+        self.mode = st.get("mode", 0) if st.get("v") == MODES_VERSION else 0
         threading.Thread(target=self.start, args=(False,), daemon=True).start()
 
     def intro(self):
@@ -155,36 +190,67 @@ class ClaudeBrain:
             routines=", ".join(CFG["routines"]) or "none",
             mem="\n".join("- " + x for x in tools.memory()) or "(nothing yet)")
 
+    def context_stamp(self):
+        return (str(dt.date.today()), len(tools.memory()), tuple(tools.memory()[-3:]))
+
+    def cmd(self, exe):
+        m = MODES[min(self.mode, len(MODES) - 1)]
+        c = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"]
+        if m["partial"]:
+            c.append("--include-partial-messages")
+        if m["lean"]:
+            c += ["--tools", "Read,WebSearch,WebFetch", "--strict-mcp-config"]
+        else:
+            c += ["--allowedTools", "Read,WebSearch,WebFetch",
+                  "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Glob,Grep,Task,TodoWrite"]
+        if m["sys"]:
+            prompt = self.intro()
+            if m["sys"] == "file":
+                pf = os.path.join(planner.DATA, f"jarvis_prompt_{self.model or 'default'}.txt")
+                with open(pf, "w", encoding="utf-8") as f:
+                    f.write(prompt)
+                c += ["--system-prompt-file", pf]
+            else:
+                c += ["--system-prompt", prompt]
+        if self.model:
+            c += ["--model", self.model]
+        return c, bool(m["sys"])
+
     def start(self, force=True):
         with self.lock:
-            if not force and self.p and self.p.poll() is None:
+            if not force and self.p and self.p.poll() is None and self.stamp == self.context_stamp():
                 return
             self.stop()
             exe = claude_exe()
             if not exe:
                 return
-            cmd = [exe, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-                   "--allowedTools", "Read,WebSearch,WebFetch",
-                   "--disallowedTools", "Bash,Edit,Write,MultiEdit,NotebookEdit,Glob,Grep,Task,TodoWrite"]
-            if CFG.get("claude_model"):
-                cmd += ["--model", CFG["claude_model"]]
-            try:
-                self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                          text=True, encoding="utf-8", bufsize=1, cwd=planner.DATA,
-                                          creationflags=0x08000000 if os.name == "nt" else 0)
-            except Exception as e:
-                print("couldn't start claude:", e)
-                self.p = None
-                return
-            self.q, self.fresh = queue.Queue(), True
-            p, q = self.p, self.q
+            while True:
+                c, has_sys = self.cmd(exe)
+                try:
+                    p = subprocess.Popen(c, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         text=True, encoding="utf-8", bufsize=1, cwd=planner.DATA,
+                                         creationflags=0x08000000 if os.name == "nt" else 0)
+                except Exception as e:
+                    print("couldn't start claude:", e)
+                    return
+                time.sleep(1.5)
+                if p.poll() is None or self.mode >= len(MODES) - 1:
+                    break
+                err = (p.stderr.read() or "")[:200].replace("\n", " ")
+                print(f"claude mode {self.mode} rejected ({err}), trying a simpler one")
+                self.mode += 1
+                planner.save("claude_mode.json", {"v": MODES_VERSION, "mode": self.mode})
+            self.p, self.q, self.fresh, self.stamp = p, queue.Queue(), not has_sys, self.context_stamp()
+            planner.save("claude_mode.json", {"v": MODES_VERSION, "mode": self.mode})
+            q = self.q
 
             def read():
                 for line in p.stdout:
                     q.put(line)
                 q.put(None)
             threading.Thread(target=read, daemon=True).start()
-            print("claude process ready")
+            threading.Thread(target=lambda: [None for _ in p.stderr], daemon=True).start()
+            print(f"claude {self.model or 'default'} ready (mode {self.mode})")
 
     def stop(self):
         if self.p:
@@ -194,7 +260,7 @@ class ClaudeBrain:
                 pass
         self.p = None
 
-    def call(self, text):
+    def call(self, text, feed=None):
         self.start(False)
         if not self.p:
             raise RuntimeError("claude not available")
@@ -203,7 +269,9 @@ class ClaudeBrain:
         msg = {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": text}]}}
         self.p.stdin.write(json.dumps(msg) + "\n")
         self.p.stdin.flush()
-        end = time.time() + 180
+        if feed:
+            feed.new_round()
+        buf, end = "", time.time() + 180
         while time.time() < end:
             try:
                 line = self.q.get(timeout=end - time.time())
@@ -215,26 +283,36 @@ class ClaudeBrain:
                 j = json.loads(line)
             except ValueError:
                 continue
-            if j.get("type") == "result":
+            if j.get("type") == "stream_event":
+                ev = j.get("event") or {}
+                if ev.get("type") == "message_start":
+                    buf = ""
+                    if feed:
+                        feed.new_round()
+                elif ev.get("type") == "content_block_delta" and (ev.get("delta") or {}).get("type") == "text_delta":
+                    buf += ev["delta"].get("text", "")
+                    if feed:
+                        feed.partial(partial_say(buf))
+            elif j.get("type") == "result":
                 if j.get("is_error"):
                     raise RuntimeError(str(j.get("result"))[:300])
                 return j.get("result") or ""
         self.stop()
         raise RuntimeError("claude timed out")
 
-    def ask(self, text):
+    def ask(self, text, feed=None):
         if not claude_exe():
             print("claude CLI not found, using local brain")
             return self.local.ask(text)
         if time.time() - self.last > 1800 and self.last:
             self.start()
         self.last = time.time()
-        msg = dt.datetime.now().strftime("[%A %H:%M] ") + "He said: " + text
+        msg = dt.datetime.now().strftime("[%A %d %B %H:%M] ") + "He said: " + text
         tools.CLAUDE = True
         tainted = False
         try:
             for _ in range(4):
-                out = self.call(msg)
+                out = self.call(msg, feed)
                 m = re.search(r"\{.*\}", out, re.S)
                 try:
                     d = json.loads(m.group(0)) if m else None
@@ -253,8 +331,10 @@ class ClaudeBrain:
                         tainted = True
                     o = tools.run(name, a.get("args") or {})
                     print("  <-", o[:200])
-                    res.append(f"{a.get('tool')}: {o}")
+                    res.append(f"{name}: {o}")
                 if d.get("wait") and res:
+                    if feed and d.get("say"):
+                        feed.final(clean(d.get("say")))
                     msg = "Results:\n" + "\n".join(res) + "\nNow reply with the JSON."
                     continue
                 return clean(d.get("say") or "")
@@ -263,19 +343,52 @@ class ClaudeBrain:
             print("claude failed, using local brain:", e)
             self.stop()
             threading.Thread(target=self.start, args=(False,), daemon=True).start()
+            if feed:
+                feed.new_round()
             return self.local.ask(text)
         finally:
             tools.CLAUDE = False
 
 
+HARD_RE = re.compile(r"\b(explain|why|how (?:does|do|did|is|are|to|would|can)|solve|calculate|prove|derive|integral|"
+                     r"equation|physics|math|maths|chemistry|code|debug|error|bug|write|essay|draft|compare|analy|"
+                     r"summari|email|homework|screen|clipboard|plan|schedule|teach|difference between|what if)", re.I)
+
+
+class Router:
+    """Quick stuff to the fast model, hard stuff to the smart one. Follow-ups stick with the last one for a minute."""
+
+    def __init__(self):
+        self.fast = ClaudeBrain(CFG.get("fast_model", "haiku"))
+        self.smart = ClaudeBrain(CFG.get("smart_model", "sonnet"))
+        self.last, self.when = None, 0
+
+    def pick(self, text):
+        follow = re.match(r"\s*(and|what about|how about|why|so|but|then|also|more|it|that|this|ok so|wait|"
+                          r"same|again|other|explain|elaborate|example|go on|continue|tell me more)\b", text, re.I)
+        if self.last is self.smart and follow and time.time() - self.when < 90:
+            return self.smart
+        if HARD_RE.search(text) or len(text.split()) > 16:
+            return self.smart
+        return self.fast
+
+    def ask(self, text, feed=None):
+        b = self.pick(text)
+        print("brain:", b.model)
+        self.last, self.when = b, time.time()
+        return b.ask(text, feed)
+
+
 def make_brain():
-    return ClaudeBrain() if CFG.get("brain", "claude") == "claude" else Brain()
+    if CFG.get("brain", "claude") != "claude":
+        return Brain()
+    return Router() if CFG.get("router", True) else ClaudeBrain()
 
 
 BRIEF_RE = re.compile(r"(?:brief me|morning briefing|what(?:'s| is) my day(?: look like)?|what do i (?:have|got|gotta do) today)\W*$", re.I)
 
 
-def briefing(brain):
+def briefing(brain, feed=None):
     data = tools.briefing_data()
     planner.save("briefed_at.json", time.time())
     prompt = ("I just turned on my PC. Give me my rundown from this data as a short casual spoken briefing "
@@ -284,18 +397,25 @@ def briefing(brain):
               "only if it's within 2 days. If the homework site is set, call check_homework first, add any new homework as "
               "tasks, and include it. Don't invent anything not in the data. Data:\n" + data)
     try:
-        return brain.ask(prompt)
+        b = brain.fast if isinstance(brain, Router) else brain
+        try:
+            return b.ask(prompt, feed)
+        except TypeError:
+            return b.ask(prompt)
     except Exception:
         return data
 
 
-def handle(brain, text):
+def handle(brain, text, feed=None):
     if BRIEF_RE.search(text.strip()):
-        return briefing(brain)
+        return briefing(brain, feed)
     out = tools.fast(text)
     if out is not None:
         return out
-    return brain.ask(text)
+    try:
+        return brain.ask(text, feed)
+    except TypeError:
+        return brain.ask(text)
 
 
 # ---------- voice ----------
@@ -374,7 +494,7 @@ class Ears:
     def text(self, audio):
         hint = ("Jarvis, Gleb. Codeforces, Learning Lab, VS Code, Spotify, YouTube, Telegram, Discord, Onshape, "
                 "physics, maths, further maths, FP2, German, homework, Purdue, HKUST. " + CFG.get("extra_words", ""))
-        segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 3),
+        segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 1),
                                       vad_filter=True, initial_prompt=hint, condition_on_previous_text=False,
                                       vad_parameters={"min_silence_duration_ms": 500})
         out = " ".join(s.text for s in segs).strip()
@@ -462,7 +582,15 @@ class Mouth:
             time.sleep(0.03)
         self.sd.wait()
 
+    def stream(self):
+        return Speech(self, self.ui)
+
     def say(self, text):
+        sp = self.stream()
+        sp.put(text)
+        sp.finish()
+
+    def say_old(self, text):
         t = time.time()
         q = queue.Queue(maxsize=4)
 
@@ -483,6 +611,77 @@ class Mouth:
                 print(f"voice started in {time.time() - t:.1f}s")
                 first = False
             self.play(*item)
+
+
+class Speech:
+    """Speaks text as it arrives: one thread makes audio, another plays it, so talking starts ASAP."""
+
+    def __init__(self, mouth, ui):
+        self.m, self.ui, self.t0, self.started, self.text = mouth, ui, time.time(), None, ""
+        self.tq, self.aq = queue.Queue(), queue.Queue(maxsize=4)
+        threading.Thread(target=self._gen, daemon=True).start()
+        self.player = threading.Thread(target=self._play, daemon=True)
+        self.player.start()
+
+    def put(self, text):
+        text = (text or "").strip()
+        if not text:
+            return
+        self.text = (self.text + " " + text).strip()
+        self.ui.reply(self.text)
+        for c in self.m.chunks(text):
+            self.tq.put(c)
+
+    def _gen(self):
+        while True:
+            c = self.tq.get()
+            if c is None:
+                break
+            try:
+                self.aq.put(self.m.audio(c))
+            except Exception as e:
+                print("voice part failed:", e)
+        self.aq.put(None)
+
+    def _play(self):
+        while True:
+            it = self.aq.get()
+            if it is None:
+                break
+            if self.started is None:
+                self.started = time.time()
+                print(f"voice started {self.started - self.t0:.1f}s after reply began")
+                self.ui.state("speaking")
+            self.m.play(*it)
+
+    def finish(self):
+        self.tq.put(None)
+        self.player.join()
+
+
+class Feed:
+    """Turns Claude's half-written answer into finished sentences for Speech."""
+
+    def __init__(self, speech):
+        self.sp, self.pos, self.cur = speech, 0, ""
+
+    def new_round(self):
+        self.pos, self.cur = 0, ""
+
+    def partial(self, say):
+        self.cur = say
+        cut = max(say.rfind(". ", self.pos), say.rfind("! ", self.pos), say.rfind("? ", self.pos))
+        if cut >= self.pos and cut + 1 - self.pos >= 12:
+            self.sp.put(say[self.pos:cut + 1])
+            self.pos = cut + 2
+
+    def final(self, say):
+        say = say or ""
+        if self.cur and not say.startswith(self.cur[:self.pos].strip()[:20]):
+            self.pos = 0
+        rest = say[self.pos:] if self.pos <= len(say) else ""
+        self.sp.put(rest)
+        self.pos = len(say) + 1
 
 
 # ---------- glue ----------
@@ -689,10 +888,16 @@ def worker(ui):
             continue
         ui.heard(text)
         t1 = time.time()
-        reply = handle(brain, text)
+        sp = mouth.stream()
+        feed = Feed(sp)
+        reply = handle(brain, text, feed)
         t2 = time.time()
-        speak(reply)
-        print(f"timing: speech-to-text {t1 - t0:.1f}s, brain {t2 - t1:.1f}s, voice+speaking {time.time() - t2:.1f}s")
+        feed.final(reply)
+        sp.finish()
+        ears.drain()
+        first = f"{sp.started - t1:.1f}s" if sp.started else "-"
+        print(f"timing: speech-to-text {t1 - t0:.1f}s, first word after {first}, brain done {t2 - t1:.1f}s, "
+              f"total {time.time() - t0:.1f}s")
         follow = bool(reply) and CFG["follow_up_seconds"] > 0
 
 
