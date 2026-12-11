@@ -471,8 +471,9 @@ class Ears:
                 self.oww.reset()
                 return None
 
-    def listen(self, wait=6.0):
-        self.drain()
+    def listen(self, wait=6.0, keep=False):
+        if not keep:
+            self.drain()
         pre, frames, started, silent, t0 = collections.deque(maxlen=8), [], False, 0, time.time()
         while time.time() - t0 < 20:
             f = self.q.get()
@@ -874,7 +875,7 @@ def worker(ui):
             ears.beep()
         BUSY["v"] = True
         ui.state("listening")
-        audio = ears.listen(CFG["follow_up_seconds"] if follow else 6)
+        audio = ears.listen(CFG["follow_up_seconds"] if follow else 6, keep=not follow)
         follow = False
         if audio is None:
             BUSY["v"] = False
@@ -882,6 +883,7 @@ def worker(ui):
         ui.state("thinking")
         t0 = time.time()
         text = ears.text(audio)
+        text = re.sub(r"^\W*(?:(?:hey|hi|okay|ok|yo)\W+)?jarvis\b\W*", "", text, flags=re.I).strip()
         print(f"heard ({time.time() - t0:.1f}s):", text)
         if len(text) < 2:
             BUSY["v"] = False
