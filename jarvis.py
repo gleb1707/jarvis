@@ -914,9 +914,14 @@ def worker(ui):
         if audio is None:
             BUSY["v"] = False
             continue
-        ui.state("thinking")
+        if not ears.stt_ready.is_set():
+            ui.state("loading")
+            ui.reply("Hold up, still downloading my speech model. Keep the VPN on...")
+        else:
+            ui.state("thinking")
         t0 = time.time()
         text = ears.text(audio)
+        ui.state("thinking")
         text = re.sub(r"^\W*(?:(?:hey|hi|okay|ok|yo)\W+)?jarvis\b\W*", "", text, flags=re.I).strip()
         print(f"heard ({time.time() - t0:.1f}s):", text)
         if len(text) < 2:
