@@ -13,6 +13,7 @@
   "brain": "claude",
   "fast_mode": true,
   "taskbar_icon": true,
+  "hide_after_seconds": 8,
   "hud_scale": 0.4,
   "claude_model": "sonnet",
   "claude_cmd": "claude",

@@ -23,7 +23,7 @@ class Bridge(QObject):
 
 
 class Hud(QWidget):
-    def __init__(self, on_click=None, on_mute=None, taskbar=True, scale=1.0):
+    def __init__(self, on_click=None, on_mute=None, taskbar=True, scale=1.0, hide_after=8):
         super().__init__()
         self.setWindowFlags(Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | (Qt.Window if taskbar else Qt.Tool))
         self.setWindowTitle("Jarvis")
@@ -35,6 +35,7 @@ class Hud(QWidget):
         self.st, self.heard_t, self.reply_t, self.info_t = "loading", "", "", ""
         self.lv = self.tlv = 0.0
         self.a, self.t0, self.last, self.fade = 0.0, time.time(), time.time(), 1.0
+        self.hide_after, self.pres = hide_after, 1.0
         self.col = list(COL["loading"])
         self.on_click, self.on_mute, self.drag, self.moved, self.muted = on_click, on_mute, None, False, False
         self.b = Bridge()
@@ -64,6 +65,11 @@ class Hud(QWidget):
         self.a = (self.a + SPEED[st]) % 360
         quiet = self.st == "idle" and time.time() - self.last > 8
         self.fade += ((0.0 if quiet else 1.0) - self.fade) * 0.08
+        gone = self.hide_after and self.st in ("idle", "muted") and time.time() - self.last > self.hide_after
+        tp = 0.0 if gone else 1.0
+        self.pres += (tp - self.pres) * (0.18 if tp > self.pres else 0.05)
+        if self.pres < 0.003:
+            self.pres = 0.0
         self.update()
 
     def bubble_text(self):
@@ -85,6 +91,16 @@ class Hud(QWidget):
         r, g, b = (int(x) for x in self.col)
         t = time.time() - self.t0
         cx, cy = CX, CY + 2 * math.sin(t * 1.3)
+        if self.pres <= 0:
+            p.end()
+            return
+        k = self.pres
+        sz = k + 0.25 * math.sin(math.pi * k) * (1 - k) * 2   # little pop when it comes back
+        p.save()
+        p.setOpacity(min(1.0, k * 1.4))
+        p.translate(cx, cy)
+        p.scale(max(0.05, sz), max(0.05, sz))
+        p.translate(-cx, -cy)
 
         glow = QRadialGradient(QPointF(cx, cy), 75)
         glow.setColorAt(0, QColor(r, g, b, 90 + int(70 * self.lv)))
@@ -118,8 +134,9 @@ class Hud(QWidget):
         p.setBrush(gr)
         p.drawEllipse(QPointF(cx, cy), core * 1.7, core * 1.7)
 
+        p.restore()
         txt = self.bubble_text()
-        if txt and self.fade > 0.02:
+        if txt and self.fade > 0.02 and self.pres > 0.5:
             self.draw_bubble(p, txt, cx, cy)
         p.end()
 

@@ -967,7 +967,7 @@ def main():
         if "ears" in WORKER:
             WORKER["ears"].muted = m
 
-    h = hud.Hud(click, mute, CFG.get("taskbar_icon", True), CFG.get("orb_size", 0.8))
+    h = hud.Hud(click, mute, CFG.get("taskbar_icon", True), CFG.get("orb_size", 0.8), CFG.get("hide_after_seconds", 8))
     h.show()
 
     tray = QSystemTrayIcon(icon)
