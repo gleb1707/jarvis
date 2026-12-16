@@ -694,6 +694,16 @@ def run(name, args):
         return f"Error: {e}"
 
 
+def save_groq_key():
+    raw = read_clipboard()
+    m = re.search(r"gsk_[A-Za-z0-9]{20,}", raw)
+    if not m:
+        return "There's no Groq key on your clipboard. Copy it first, it starts with gsk."
+    CFG["groq_api_key"] = m.group(0)
+    save_cfg("groq_api_key")
+    return "Groq key saved. I'm using the big speech model now."
+
+
 # ---------- instant maths (no AI needed) ----------
 
 def calc(expr):
@@ -737,6 +747,7 @@ def calc(expr):
 
 FAST = [
     (r"(?:what (?:opens|do you open) on startup|startup list)", lambda m: startup_list()),
+    (r"(?:save|use|set up|setup|add|paste)(?: the| my)? (?:grok|groq|brock|crock)(?: api)? key", lambda m: save_groq_key()),
     (r"(?:close|turn off|power off|switch off)(?: the| my)? (?:pc|computer|laptop)", lambda m: power("shutdown")),
     (r"shut ?down(?:(?: the| my)? (?:pc|computer|laptop))?", lambda m: power("shutdown")),
     (r"(?:restart|reboot)(?:(?: the| my)? (?:pc|computer|laptop))?", lambda m: power("restart")),

@@ -1347,6 +1347,7 @@ def main():
     m.addAction("Play what Jarvis last heard",
                 lambda: os.startfile(os.path.join(planner.DATA, "last_heard.wav"))
                 if os.path.exists(os.path.join(planner.DATA, "last_heard.wav")) else None)
+    m.addAction("Paste Groq key from clipboard", lambda: print(tools.save_groq_key()))
     m.addAction("Learn my voice", lambda: WORKER["ears"].ann.put("__ENROLL__") if "ears" in WORKER else None)
     m.addAction("Show / hide orb", lambda: h.setVisible(not h.isVisible()))
     mu = m.addAction("Mute mic")
