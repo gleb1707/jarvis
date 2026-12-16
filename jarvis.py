@@ -684,30 +684,76 @@ class Ears:
                 return None
         return self.np.concatenate(frames).astype(self.np.float32) / 32768 if frames else None
 
-    def text(self, audio):
-        if not self.stt_ready.wait(120) or not self.stt:
+    def clean_audio(self, audio):
+        np = self.np
+        if not len(audio):
+            return audio
+        x = audio - audio.mean()
+        peak = float(abs(x).max())
+        if 0.01 < peak < 0.7:
+            x = x * (0.8 / peak)
+        return x.astype(np.float32)
+
+    def judge(self, segs, out):
+        if not segs:
             return ""
+        conf = sum(s[0] for s in segs) / len(segs)
+        nosp = min(s[1] for s in segs)
+        if conf < CFG.get("min_confidence", -1.0) or nosp > 0.6:
+            print(f"ignored unsure hearing (conf {conf:.2f}, no-speech {nosp:.2f}): {out}")
+            return ""
+        return "" if out.lower().strip(" .!?") in ("", "you", "thank you", "thanks for watching", "bye") else out
+
+    def groq(self, audio):
+        import io, wave
+        b = io.BytesIO()
+        with wave.open(b, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes((audio * 32767).clip(-32768, 32767).astype("int16").tobytes())
+        data = {"model": CFG.get("groq_model", "whisper-large-v3-turbo"), "response_format": "verbose_json",
+                "temperature": "0"}
+        if CFG.get("language"):
+            data["language"] = CFG["language"]
+        if (CFG.get("extra_words") or "").strip():
+            data["prompt"] = CFG["extra_words"].strip()
+        r = requests.post("https://api.groq.com/openai/v1/audio/transcriptions", timeout=8, data=data,
+                          headers={"Authorization": "Bearer " + CFG["groq_api_key"].strip()},
+                          files={"file": ("speech.wav", b.getvalue(), "audio/wav")})
+        if r.status_code != 200:
+            raise RuntimeError(f"groq {r.status_code}: {r.text[:150]}")
+        j = r.json()
+        segs = [(x.get("avg_logprob", 0), x.get("no_speech_prob", 0)) for x in j.get("segments") or []]
+        out = (j.get("text") or "").strip()
+        return self.judge(segs or [(0, 0)], out) if out else ""
+
+    def text(self, audio):
+        audio = self.clean_audio(audio)
         try:
             self.save_wav(os.path.join(planner.DATA, "last_heard.wav"), (audio * 32767).clip(-32768, 32767))
-            peak = float(abs(audio).max()) if len(audio) else 0
-            print(f"clip {len(audio) / 16000:.1f}s, peak {peak:.2f}" + ("  <- very quiet, check mic" if peak < 0.05 else "")
-                  + ("  <- clipping/distorted" if peak > 0.98 else ""))
+            raw_peak = float(abs(audio).max()) if len(audio) else 0
+            print(f"clip {len(audio) / 16000:.1f}s")
         except Exception:
             pass
+        if (CFG.get("groq_api_key") or "").strip() and time.time() > getattr(self, "groq_off_until", 0):
+            t = time.time()
+            try:
+                out = self.groq(audio)
+                print(f"groq heard in {time.time() - t:.2f}s")
+                return out
+            except Exception as e:
+                print("groq failed, using local speech model:", repr(e)[:200])
+                self.groq_off_until = time.time() + 60
+        if not self.stt_ready.wait(120) or not self.stt:
+            return ""
         hint = (CFG.get("extra_words", "") or "").strip() or None
         segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 2),
                                       vad_filter=True, initial_prompt=hint, condition_on_previous_text=False,
                                       without_timestamps=True, vad_parameters={"min_silence_duration_ms": 500})
         segs = list(segs)
-        if not segs:
-            return ""
-        conf = sum(x.avg_logprob for x in segs) / len(segs)
-        nosp = min(x.no_speech_prob for x in segs)
         out = " ".join(x.text for x in segs).strip()
-        if conf < CFG.get("min_confidence", -1.0) or nosp > 0.6:
-            print(f"ignored unsure hearing (conf {conf:.2f}, no-speech {nosp:.2f}): {out}")
-            return ""
-        return "" if out.lower().strip(" .!?") in ("", "you", "thank you", "thanks for watching", "bye") else out
+        return self.judge([(x.avg_logprob, x.no_speech_prob) for x in segs], out)
 
     def drain(self):
         while not self.q.empty():
@@ -716,7 +762,7 @@ class Ears:
     def beep(self):
         if CFG["beep"]:
             t = self.np.linspace(0, 0.09, int(24000 * 0.09), False)
-            self.sd.play((self.np.sin(2 * self.np.pi * 1046 * t) * 0.18 * CFG.get("voice_volume", 80) / 100 * self.np.hanning(len(t))).astype(self.np.float32), 24000)
+            self.sd.play((self.np.sin(2 * self.np.pi * 1046 * t) * 0.08 * CFG.get("voice_volume", 80) / 100 * self.np.hanning(len(t))).astype(self.np.float32), 24000)
 
 
 class Mouth:
