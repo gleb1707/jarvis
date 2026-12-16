@@ -1,4 +1,4 @@
-import os, re, io, json, time, base64, difflib, inspect, threading, subprocess, webbrowser, datetime as dt
+import os, re, io, sys, json, time, base64, difflib, inspect, threading, subprocess, webbrowser, datetime as dt
 from urllib.parse import quote_plus
 import requests
 import planner
@@ -263,6 +263,187 @@ def look_at_screen(question="What's on the screen?"):
     return "Screen: " + r.json()["message"]["content"].strip()
 
 
+# ---------- windows ----------
+
+def windows():
+    if not WIN:
+        return []
+    from ctypes import wintypes
+    out = []
+    proto = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+    def cb(h, _):
+        if user32.IsWindowVisible(h) and user32.GetWindowTextLengthW(h) > 0:
+            b = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(h, b, 512)
+            title = b.value.strip()
+            if title and title not in ("Program Manager", "Jarvis", "Windows Input Experience", "Settings"):
+                out.append((h, title))
+        return True
+    user32.EnumWindows(proto(cb), 0)
+    return out
+
+
+def list_windows():
+    w = windows()
+    return "Open: " + "; ".join(t for _, t in w[:15]) if w else "No windows open."
+
+
+def window(action, name=""):
+    a = (action or "").lower().replace(" ", "_")
+    if a in ("show_desktop", "minimize_all", "hide_all"):
+        if WIN:
+            user32.keybd_event(0x5B, 0, 0, 0)
+            user32.keybd_event(0x44, 0, 0, 0)
+            user32.keybd_event(0x44, 0, 2, 0)
+            user32.keybd_event(0x5B, 0, 2, 0)
+        return "Desktop."
+    ws = windows()
+    titles = {t.lower(): h for h, t in ws}
+    best = match(name, titles) if name else None
+    if not best:
+        return f"I can't see a window like {name}. Open ones: " + ", ".join(t for _, t in ws[:8])
+    h = titles[best]
+    if a in ("focus", "switch", "show", "open", "go_to", "bring"):
+        user32.ShowWindow(h, 9)
+        user32.keybd_event(0x12, 0, 0, 0)
+        user32.SetForegroundWindow(h)
+        user32.keybd_event(0x12, 0, 2, 0)
+    elif a == "minimize":
+        user32.ShowWindow(h, 6)
+    elif a == "maximize":
+        user32.ShowWindow(h, 3)
+    elif a == "restore":
+        user32.ShowWindow(h, 9)
+    elif a == "close":
+        user32.PostMessageW(h, 0x0010, 0, 0)
+    elif a in ("snap_left", "snap_right", "left", "right"):
+        user32.ShowWindow(h, 9)
+        user32.SetForegroundWindow(h)
+        time.sleep(0.15)
+        vk = 0x25 if "left" in a else 0x27
+        user32.keybd_event(0x5B, 0, 0, 0)
+        user32.keybd_event(vk, 0, 0, 0)
+        user32.keybd_event(vk, 0, 2, 0)
+        user32.keybd_event(0x5B, 0, 2, 0)
+    else:
+        return f"Unknown window action {action}."
+    return "Done."
+
+
+# ---------- files ----------
+
+FOUND = []
+SKIP_DIRS = {"appdata", "node_modules", ".git", "__pycache__", ".venv", "venv", "$recycle.bin", "site-packages"}
+
+
+def search_roots():
+    home = os.path.expanduser("~")
+    roots = [os.path.join(home, x) for x in ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music")]
+    roots += [os.path.join(home, x) for x in os.listdir(home) if x.lower().startswith("onedrive")] if os.path.isdir(home) else []
+    return [r for r in roots if os.path.isdir(r)] or [home]
+
+
+def find_file(name, kind=""):
+    want = name.lower().strip()
+    ext = kind.lower().strip(". ") if kind else ""
+    hits, seen = [], 0
+    for root in search_roots():
+        for dp, dns, fns in os.walk(root):
+            dns[:] = [d for d in dns if d.lower() not in SKIP_DIRS and not d.startswith(".")]
+            for fn in fns:
+                seen += 1
+                low = fn.lower()
+                if ext and not low.endswith("." + ext):
+                    continue
+                base = os.path.splitext(low)[0]
+                sc = 3 if base == want else 2 if want in low else (1 if all(w in low for w in want.split()) else 0)
+                if sc:
+                    p = os.path.join(dp, fn)
+                    try:
+                        hits.append((sc, os.path.getmtime(p), p))
+                    except OSError:
+                        pass
+            if seen > 150000:
+                break
+    hits.sort(key=lambda h: (-h[0], -h[1]))
+    FOUND[:] = [h[2] for h in hits[:6]]
+    if not FOUND:
+        return f"No files like {name}."
+    return "Found: " + "; ".join(f"{i + 1}. {os.path.basename(p)} in {os.path.basename(os.path.dirname(p))}"
+                                 for i, p in enumerate(FOUND))
+
+
+def open_file(number=1):
+    n = planner.num(number, 1)
+    if not 1 <= n <= len(FOUND):
+        return "Search for the file first."
+    p = FOUND[n - 1]
+    if WIN:
+        os.startfile(p)
+    return f"Opening {os.path.basename(p)}."
+
+
+# ---------- run competitive programming code ----------
+
+def latest_code():
+    best = None
+    cp = CFG.get("cp_folder")
+    roots = [os.path.expanduser(cp)] if cp else search_roots()
+    here = os.path.dirname(os.path.abspath(__file__)).lower()
+    for root in roots:
+        for dp, dns, fns in os.walk(root):
+            dns[:] = [d for d in dns if d.lower() not in SKIP_DIRS and not d.startswith(".")]
+            if dp.lower().startswith(here):
+                continue
+            for fn in fns:
+                if fn.endswith((".py", ".cpp")):
+                    p = os.path.join(dp, fn)
+                    try:
+                        m = os.path.getmtime(p)
+                    except OSError:
+                        continue
+                    if not best or m > best[0]:
+                        best = (m, p)
+    return best[1] if best else None
+
+
+def run_code(file="", input_="clipboard"):
+    p = file if file and os.path.exists(file) else latest_code()
+    if not p:
+        return "I can't find any .py or .cpp file to run."
+    if (input_ or "clipboard").lower() == "clipboard":
+        data = read_clipboard()
+        data = "" if data.startswith(("Clipboard is empty", "No clipboard")) else data.replace("Clipboard: ", "", 1)
+    else:
+        data = input_
+    if not data.endswith("\n"):
+        data += "\n"
+    if p.endswith(".cpp"):
+        exe = os.path.join(planner.DATA, "cp_run.exe" if WIN else "cp_run")
+        c = subprocess.run(["g++", "-O2", "-std=c++17", p, "-o", exe], capture_output=True, text=True,
+                           timeout=60, creationflags=NOWIN)
+        if c.returncode:
+            return "Compile error: " + c.stderr[-500:]
+        cmd = [exe]
+    else:
+        py = sys.executable.replace("pythonw.exe", "python.exe")
+        cmd = [py, p]
+    t = time.time()
+    try:
+        r = subprocess.run(cmd, input=data, capture_output=True, text=True, timeout=CFG.get("cp_timeout", 5),
+                           cwd=os.path.dirname(p), creationflags=NOWIN)
+    except subprocess.TimeoutExpired:
+        return f"{os.path.basename(p)} timed out after {CFG.get('cp_timeout', 5)} seconds."
+    ms = int((time.time() - t) * 1000)
+    out = r.stdout.strip()
+    err = r.stderr.strip().splitlines()[-3:] if r.returncode else []
+    res = f"Ran {os.path.basename(p)} in {ms} ms. Output: {out[:800] or '(nothing)'}"
+    if err:
+        res += " | Error: " + " ".join(err)[:400]
+    return res
+
+
 # ---------- timers, memory, routines ----------
 
 def set_timer(minutes, label="timer"):
@@ -275,26 +456,102 @@ def get_time():
     return dt.datetime.now().strftime("It's %H:%M.")
 
 
+def memory_items():
+    out = []
+    for x in planner.load("memory.json", []):
+        out.append(x if isinstance(x, dict) else {"f": x, "t": ""})
+    return out
+
+
 def memory():
-    return planner.load("memory.json", [])
+    return [x["f"] for x in memory_items()]
+
+
+def memory_for_prompt(limit=40):
+    items = memory_items()
+    lines = [f"{x['f']}" + (f" (noted {x['t']})" if x.get("t") else "") for x in items[-limit:]]
+    if len(items) > limit:
+        lines.insert(0, f"(+{len(items) - limit} older facts, use recall to search them)")
+    return lines
 
 
 def remember(fact):
-    m = memory()
-    if fact not in m:
-        m.append(fact)
-        planner.save("memory.json", m)
+    items = memory_items()
+    f = fact.strip()
+    low = f.lower()
+    for x in items:
+        if x["f"].lower() == low:
+            return "Already knew that."
+    items.append({"f": f, "t": str(dt.date.today())})
+    planner.save("memory.json", items)
     return "Noted."
 
 
 def forget(about):
-    m = memory()
-    keep = [x for x in m if about.lower() not in x.lower()]
-    if len(keep) == len(m):
-        c = difflib.get_close_matches(about, m, 1, 0.4)
-        keep = [x for x in m if x not in c]
+    items = memory_items()
+    a = about.lower()
+    keep = [x for x in items if a not in x["f"].lower()]
+    if len(keep) == len(items):
+        c = difflib.get_close_matches(about, [x["f"] for x in items], 1, 0.4)
+        keep = [x for x in items if x["f"] not in c]
     planner.save("memory.json", keep)
-    return f"Forgot {len(m) - len(keep)} things." if len(keep) < len(m) else "I didn't know anything about that."
+    n = len(items) - len(keep)
+    return f"Forgot {n} thing{'s' if n != 1 else ''}." if n else "I didn't know anything about that."
+
+
+def log_chat(you, jarvis_said, via="voice"):
+    try:
+        os.makedirs(os.path.join(planner.DATA, "chats"), exist_ok=True)
+        p = os.path.join(planner.DATA, "chats", dt.date.today().strftime("%Y-%m") + ".jsonl")
+        with open(p, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": dt.datetime.now().strftime("%Y-%m-%d %H:%M"), "you": you,
+                                "jarvis": jarvis_said, "via": via}, ensure_ascii=False) + "\n")
+    except Exception as e:
+        print("couldn't log chat:", e)
+
+
+def chat_lines(days=60):
+    d = os.path.join(planner.DATA, "chats")
+    if not os.path.isdir(d):
+        return []
+    since = (dt.datetime.now() - dt.timedelta(days=days)).strftime("%Y-%m-%d")
+    out = []
+    for fn in sorted(os.listdir(d))[-3:]:
+        with open(os.path.join(d, fn), encoding="utf-8") as f:
+            for line in f:
+                try:
+                    j = json.loads(line)
+                except ValueError:
+                    continue
+                if j["t"] >= since:
+                    out.append(j)
+    return out
+
+
+def recall(query="", day_=""):
+    """Search past conversations and saved facts."""
+    words = [w for w in re.findall(r"\w+", query.lower()) if len(w) > 2 and w not in
+             ("the", "what", "did", "about", "that", "and", "you", "was", "when", "how", "ask", "asked", "said")]
+    day = str(planner.day(day_)) if day_ else ""
+    hits = []
+    for x in memory_items():
+        sc = sum(w in x["f"].lower() for w in words)
+        if sc and not day:
+            hits.append((sc + 0.5, f"fact ({x.get('t') or 'earlier'}): {x['f']}"))
+    for j in chat_lines():
+        if day and not j["t"].startswith(day):
+            continue
+        text = (j["you"] + " " + j["jarvis"]).lower()
+        sc = sum(w in text for w in words) if words else 1
+        if sc:
+            hits.append((sc, f"{j['t']} he: {j['you']} | you: {j['jarvis'][:160]}"))
+    if not hits:
+        return "Nothing about that in my memory or past chats."
+    if day:
+        keep = hits[-12:]
+    else:
+        keep = sorted(hits, key=lambda h: -h[0])[:10]
+    return "Found: " + " || ".join(h[1] for h in keep)
 
 
 def update_jarvis():
@@ -630,7 +887,18 @@ TOOLS = [
     tool("look_at_screen", "Look at the user's screen to answer a question about what's on it", ["question"],
          question="what to look for"),
     tool("set_timer", "Set a countdown timer", ["minutes"], minutes="#minutes", label="what it's for"),
-    tool("remember", "Save a lasting fact about the user for future conversations", ["fact"], fact="the fact"),
+    tool("remember", "Save a lasting fact about him (people, projects, preferences, plans) for future chats", ["fact"],
+         fact="the fact"),
+    tool("recall", "Search your memory and past conversations (e.g. what he asked yesterday, what you said about X)",
+         query="keywords", day_=DATE + " (optional, to see one day's chats)"),
+    tool("list_windows", "Say which windows are open"),
+    tool("window", "Control a window", ["action"], action="focus, minimize, maximize, restore, close, snap_left, "
+                                                          "snap_right or show_desktop", name="window/app name"),
+    tool("find_file", "Find files on his PC by name", ["name"], name="part of the file name", kind="extension, optional"),
+    tool("open_file", "Open a file from the last find_file results", ["number"], number="#which one"),
+    tool("run_code", "Run his latest (or a given) Python/C++ competitive programming solution with the test input "
+                     "from his clipboard and report the output", file="path, optional",
+         input_="'clipboard' (default) or the input text"),
     tool("forget", "Delete saved facts about something", ["about"], about="topic"),
     tool("run_routine", "Run a saved routine", ["name"], name="routine name"),
     tool("update_jarvis", "Check for a new version of Jarvis and install it"),
@@ -671,7 +939,9 @@ TOOLS = [
 FUNCS = {"open_app": open_app, "close_app": close_app, "open_website": open_website, "web_search": web_search,
          "youtube": youtube, "media": media, "volume": volume, "voice_volume": voice_volume, "screen_audio": screen_audio, "power": power, "screenshot": screenshot,
          "look_at_screen": look_at_screen, "set_timer": set_timer, "remember": remember, "forget": forget,
-         "run_routine": run_routine, "update_jarvis": update_jarvis, "add_task": planner.add_task, "list_tasks": planner.list_tasks,
+         "run_routine": run_routine, "update_jarvis": update_jarvis, "recall": recall,
+         "list_windows": list_windows, "window": window, "find_file": find_file, "open_file": open_file,
+         "run_code": run_code, "add_task": planner.add_task, "list_tasks": planner.list_tasks,
          "done_task": planner.done_task, "remove_task": planner.remove_task, "add_event": planner.add_event,
          "remove_event": planner.remove_event, "plan_day": planner.plan_day, "show_plan": planner.show_plan,
          "set_alarm": planner.set_alarm, "get_time": get_time,
@@ -756,6 +1026,11 @@ def calc(expr):
 
 FAST = [
     (r"(?:what (?:opens|do you open) on startup|startup list)", lambda m: startup_list()),
+    (r"(?:show (?:the )?desktop|minimi[sz]e (?:everything|all))", lambda m: window("show_desktop")),
+    (r"(?:what(?:'s| is| windows are) open|list (?:my )?windows)", lambda m: list_windows()),
+    (r"(?:switch|go) to (.+)", lambda m: window("focus", m[1])),
+    (r"(minimi[sz]e|maximi[sz]e) (.+)", lambda m: window("minimize" if m[1].startswith("minim") else "maximize", m[2])),
+    (r"(?:run|test) my (?:code|solution)(?: with (?:the )?clipboard)?", lambda m: run_code()),
     (r"(?:save|use|set up|setup|add|paste)(?: the| my)? (?:grok|groq|brock|crock)(?: api)? key", lambda m: save_groq_key()),
     (r"(?:save|use|set up|setup|add|paste)(?: the| my)? deep ?gram(?: api)? key", lambda m: save_deepgram_key()),
     (r"(?:close|turn off|power off|switch off)(?: the| my)? (?:pc|computer|laptop)", lambda m: power("shutdown")),

@@ -43,6 +43,22 @@ important emails, weather and any Codeforces round coming up (at most once every
 - Any time: "brief me" / "what's my day look like".
 - Homework: "add physics homework, questions 1 to 12, due Friday".
 
+## On your phone
+
+Tray → **Phone link (QR)** → scan with your iPhone camera (same Wi-Fi) → Share → **Add to Home Screen**.
+Type or use keyboard dictation; tick "say it out loud on the PC" if you want. Keep the link private.
+
+## Memory
+
+Jarvis remembers facts you tell it (with dates) and logs every chat. Ask "what did I ask yesterday?" or
+"what did you say about Purdue?". "Forget X" removes a fact.
+
+## PC powers
+
+"Switch to Chrome", "minimize Discord", "snap VS Code left", "show desktop", "what's open",
+"find my Purdue essay" → "open the first one", "run my code" (runs your newest .py/.cpp with the test input
+on your clipboard; set `"cp_folder"` in Settings to point it at your CP folder).
+
 ## Updates
 
 Jarvis updates itself from github.com/gleb1707/jarvis every time it starts.

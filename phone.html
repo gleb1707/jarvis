@@ -1,0 +1,97 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Jarvis">
+<meta name="theme-color" content="#0b0b0f">
+<title>Jarvis</title>
+<style>
+  :root { --red: #e01e2b; --bg: #0b0b0f; --card: #17171d; --text: #f2f2f5; --dim: #8b8b96; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font: 16px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  body { display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 16px 10px; }
+  .orb { width: 34px; height: 34px; border-radius: 50%; flex: none;
+    background: radial-gradient(circle, #fff 0 12%, var(--red) 38%, rgba(224,30,43,0) 70%);
+    box-shadow: 0 0 18px rgba(224,30,43,.7); transition: transform .3s; }
+  .orb.busy { animation: pulse 1s ease-in-out infinite; }
+  @keyframes pulse { 50% { transform: scale(1.25); box-shadow: 0 0 30px rgba(255,140,0,.9); } }
+  h1 { font-size: 20px; margin: 0; letter-spacing: .5px; }
+  #next { font-size: 13px; color: var(--dim); margin-top: 1px; }
+  #log { flex: 1; overflow-y: auto; padding: 8px 14px 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { max-width: 82%; padding: 10px 13px; border-radius: 18px; white-space: pre-wrap; word-wrap: break-word; }
+  .me { align-self: flex-end; background: var(--red); border-bottom-right-radius: 6px; }
+  .j { align-self: flex-start; background: var(--card); border-bottom-left-radius: 6px; }
+  .j.err { color: #ff8a8a; }
+  .chips { display: flex; gap: 8px; overflow-x: auto; padding: 0 14px 8px; scrollbar-width: none; }
+  .chips::-webkit-scrollbar { display: none; }
+  .chip { flex: none; background: var(--card); color: var(--text); border: 1px solid #2a2a33; border-radius: 16px;
+    padding: 7px 12px; font-size: 14px; }
+  form { display: flex; gap: 8px; padding: 8px 12px 12px; align-items: flex-end; }
+  textarea { flex: 1; resize: none; max-height: 120px; background: var(--card); color: var(--text); border: 1px solid #2a2a33;
+    border-radius: 20px; padding: 10px 14px; font: inherit; outline: none; }
+  button.send { width: 42px; height: 42px; border-radius: 50%; border: 0; background: var(--red); color: #fff; font-size: 18px; }
+  label.pc { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--dim); padding: 0 16px 4px; }
+  .hint { color: var(--dim); font-size: 13px; text-align: center; padding: 6px 20px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="orb" id="orb"></div>
+  <div><h1>Jarvis</h1><div id="next"></div></div>
+</header>
+<div id="log"><div class="hint">Type, or tap the mic on your keyboard to talk.</div></div>
+<div class="chips">
+  <button class="chip">Brief me</button>
+  <button class="chip">Check my homework</button>
+  <button class="chip">Any new emails?</button>
+  <button class="chip">What's the weather tomorrow?</button>
+  <button class="chip">Plan my day tomorrow</button>
+  <button class="chip">Next Codeforces contest</button>
+</div>
+<label class="pc"><input type="checkbox" id="speak"> Also say it out loud on the PC</label>
+<form id="f">
+  <textarea id="t" rows="1" placeholder="Ask Jarvis…" autocomplete="off"></textarea>
+  <button class="send" aria-label="Send">➤</button>
+</form>
+<script>
+  const k = new URLSearchParams(location.search).get("k") || "";
+  const log = document.getElementById("log"), t = document.getElementById("t"), orb = document.getElementById("orb");
+  const sp = document.getElementById("speak");
+  try { sp.checked = localStorage.getItem("jarvis_speak") === "1"; } catch (e) {}
+  sp.onchange = () => { try { localStorage.setItem("jarvis_speak", sp.checked ? "1" : "0"); } catch (e) {} };
+  function add(text, cls) {
+    const d = document.createElement("div"); d.className = "msg " + cls; d.textContent = text;
+    log.appendChild(d); log.scrollTop = log.scrollHeight; return d;
+  }
+  async function ask(q) {
+    q = q.trim(); if (!q) return;
+    add(q, "me"); t.value = ""; t.style.height = "";
+    const wait = add("…", "j"); orb.classList.add("busy");
+    try {
+      const r = await fetch("/ask?k=" + encodeURIComponent(k), { method: "POST",
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: q, speak: sp.checked }) });
+      const j = await r.json();
+      wait.textContent = j.reply || (r.ok ? "(done)" : (j.error || "Something went wrong"));
+      if (!r.ok) wait.classList.add("err");
+    } catch (e) {
+      wait.textContent = "Can't reach Jarvis. Is the PC on and are you on home Wi-Fi?"; wait.classList.add("err");
+    }
+    orb.classList.remove("busy"); log.scrollTop = log.scrollHeight; status();
+  }
+  document.getElementById("f").onsubmit = e => { e.preventDefault(); ask(t.value); };
+  t.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(t.value); } });
+  t.addEventListener("input", () => { t.style.height = ""; t.style.height = Math.min(t.scrollHeight, 120) + "px"; });
+  document.querySelectorAll(".chip").forEach(c => c.onclick = () => ask(c.textContent));
+  async function status() {
+    try { const j = await (await fetch("/status?k=" + encodeURIComponent(k))).json();
+      document.getElementById("next").textContent = j.next || ""; } catch (e) {}
+  }
+  status(); setInterval(status, 60000);
+</script>
+</body>
+</html>
