@@ -1,4 +1,4 @@
-import os, re, sys, json, time, queue, shutil, asyncio, threading, subprocess, collections, datetime as dt
+import os, re, sys, json, time, queue, random, shutil, asyncio, threading, subprocess, collections, datetime as dt
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import requests
 
@@ -185,7 +185,28 @@ class ClaudeBrain:
         self.stamp = None
         st = planner.load("claude_mode.json", {})
         self.mode = st.get("mode", 0) if st.get("v") == MODES_VERSION else 0
+        self.busy, self.born, self.turns = False, time.time(), 0
         threading.Thread(target=self.start, args=(False,), daemon=True).start()
+        threading.Thread(target=self.keeper, daemon=True).start()
+
+    def keeper(self):
+        """Restarts Claude in the background while he's not talking, so no question ever waits for a cold start."""
+        while True:
+            time.sleep(20)
+            self.maintain()
+
+    def maintain(self):
+        if True:
+            if self.busy or time.time() - self.last < 10:
+                return
+            dead = not self.p or self.p.poll() is not None
+            stale = self.stamp != self.context_stamp()
+            old = time.time() - self.born > 25 * 60 and time.time() - self.last > 60
+            long = self.turns >= 25
+            if dead or stale or old or long:
+                why = "dead" if dead else "context changed" if stale else "long chat" if long else "refresh"
+                print(f"warm restart of claude {self.model} ({why})")
+                self.start(True)
 
     def intro(self):
         now = dt.datetime.now()
@@ -250,6 +271,7 @@ class ClaudeBrain:
                 self.mode += 1
                 planner.save("claude_mode.json", {"v": MODES_VERSION, "mode": self.mode})
             self.p, self.q, self.fresh, self.stamp = p, queue.Queue(), not has_sys, self.context_stamp()
+            self.born, self.turns = time.time(), 0
             planner.save("claude_mode.json", {"v": MODES_VERSION, "mode": self.mode})
             q = self.q
 
@@ -270,7 +292,8 @@ class ClaudeBrain:
         self.p = None
 
     def call(self, text, feed=None):
-        self.start(False)
+        if not self.p or self.p.poll() is not None:
+            self.start(True)
         if not self.p:
             raise RuntimeError("claude not available")
         if self.fresh:
@@ -313,9 +336,8 @@ class ClaudeBrain:
         if not claude_exe():
             print("claude CLI not found, using local brain")
             return self.local.ask(text)
-        if time.time() - self.last > 1800 and self.last:
-            self.start()
-        self.last = time.time()
+        self.last, self.busy = time.time(), True
+        self.turns += 1
         msg = dt.datetime.now().strftime("[%A %d %B %H:%M] ") + "He said: " + text
         tools.CLAUDE = True
         tainted = False
@@ -357,7 +379,12 @@ class ClaudeBrain:
             return self.local.ask(text)
         finally:
             tools.CLAUDE = False
+            self.busy = False
+            self.last = time.time()
 
+
+LOOKUP_RE = re.compile(r"\b(how much|price|cost|costs|latest|news|who (?:is|won|was)|when (?:is|does|did)|"
+                       r"where (?:is|can)|search|look up|google|reviews?|release date|score)\b", re.I)
 
 HARD_RE = re.compile(r"\b(explain|why|how (?:does|do|did|is|are|to|would|can)|solve|calculate|prove|derive|integral|"
                      r"equation|physics|math|maths|chemistry|code|debug|error|bug|write|essay|draft|compare|analy|"
@@ -1168,6 +1195,8 @@ def worker(ui):
         t1 = time.time()
         sp = mouth.stream()
         feed = Feed(sp)
+        if CFG.get("lookup_filler", True) and LOOKUP_RE.search(text) and not re.search(r"weather|time|timer|alarm", text, re.I):
+            sp.put(random.choice(["One sec.", "Let me check.", "Checking."]))
         reply = handle(brain, text, feed)
         t2 = time.time()
         feed.final(reply)

@@ -694,6 +694,45 @@ def run(name, args):
         return f"Error: {e}"
 
 
+# ---------- instant maths (no AI needed) ----------
+
+def calc(expr):
+    import ast, math, operator as op
+    e = expr.lower().strip(" ?.!")
+    e = re.sub(r"^(?:what(?:'s| is)|calculate|how much is|compute)\s+", "", e)
+    m = re.fullmatch(r"([\d.]+)\s*(?:%|percent) of ([\d.]+)", e)
+    if m:
+        v = float(m[1]) * float(m[2]) / 100
+        return f"{v:g}."
+    m = re.fullmatch(r"(?:the )?square root of ([\d.]+)", e)
+    if m:
+        return f"{math.sqrt(float(m[1])):g}."
+    for a, b in [("multiplied by", "*"), ("times", "*"), (" x ", " * "), ("divided by", "/"), ("over", "/"),
+                 ("plus", "+"), ("minus", "-"), ("to the power of", "**"), ("squared", "**2"), ("cubed", "**3"),
+                 ("×", "*"), ("÷", "/"), ("^", "**")]:
+        e = e.replace(a, b)
+    if not re.fullmatch(r"[\d.\s+\-*/()]+", e) or not re.search(r"\d\s*[-+*/]", e):
+        return None
+    ops = {ast.Add: op.add, ast.Sub: op.sub, ast.Mult: op.mul, ast.Div: op.truediv, ast.Pow: op.pow,
+           ast.USub: op.neg, ast.UAdd: op.pos}
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)):
+            return n.value
+        if isinstance(n, ast.BinOp) and type(n.op) in ops:
+            if isinstance(n.op, ast.Pow) and abs(ev(n.right)) > 100:
+                raise ValueError
+            return ops[type(n.op)](ev(n.left), ev(n.right))
+        if isinstance(n, ast.UnaryOp) and type(n.op) in ops:
+            return ops[type(n.op)](ev(n.operand))
+        raise ValueError
+    try:
+        v = ev(ast.parse(e, mode="eval").body)
+    except Exception:
+        return None
+    return f"{round(v, 6):g}."
+
+
 # ---------- instant commands (no AI needed) ----------
 
 FAST = [
@@ -734,6 +773,9 @@ FAST = [
 
 
 def fast(text):
+    c = calc(re.sub(r"^\W*(?:hey\s+)?jarvis\W*", "", text.lower()).strip())
+    if c:
+        return c
     t = re.sub(r"[^\w\s'%.-]", "", text.lower()).strip(" .")
     t = re.sub(r"^(?:hey )?jarvis\s*", "", t)
     t = re.sub(r"^(?:please |can you |could you )", "", t).removesuffix(" please").strip()
