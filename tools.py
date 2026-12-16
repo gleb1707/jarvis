@@ -694,6 +694,15 @@ def run(name, args):
         return f"Error: {e}"
 
 
+def save_deepgram_key():
+    raw = read_clipboard().replace("Clipboard: ", "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9]{32,64}", raw):
+        return "There's no Deepgram key on your clipboard. Copy it first."
+    CFG["deepgram_api_key"] = raw
+    save_cfg("deepgram_api_key")
+    return "Deepgram key saved."
+
+
 def save_groq_key():
     raw = read_clipboard()
     m = re.search(r"gsk_[A-Za-z0-9]{20,}", raw)
@@ -748,6 +757,7 @@ def calc(expr):
 FAST = [
     (r"(?:what (?:opens|do you open) on startup|startup list)", lambda m: startup_list()),
     (r"(?:save|use|set up|setup|add|paste)(?: the| my)? (?:grok|groq|brock|crock)(?: api)? key", lambda m: save_groq_key()),
+    (r"(?:save|use|set up|setup|add|paste)(?: the| my)? deep ?gram(?: api)? key", lambda m: save_deepgram_key()),
     (r"(?:close|turn off|power off|switch off)(?: the| my)? (?:pc|computer|laptop)", lambda m: power("shutdown")),
     (r"shut ?down(?:(?: the| my)? (?:pc|computer|laptop))?", lambda m: power("shutdown")),
     (r"(?:restart|reboot)(?:(?: the| my)? (?:pc|computer|laptop))?", lambda m: power("restart")),

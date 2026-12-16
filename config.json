@@ -1,6 +1,7 @@
 {
   "name": "Gleb",
-  "_migrated": 7,
+  "_migrated": 8,
+  "stt_engine": "parakeet",
   "router": true,
   "fast_model": "haiku",
   "smart_model": "sonnet",
@@ -31,6 +32,8 @@
   "screen_audio": "strict",
   "voice_lock": true,
   "mic_device": "",
+  "deepgram_api_key": "",
+  "deepgram_model": "nova-3",
   "groq_api_key": "",
   "groq_model": "whisper-large-v3-turbo",
   "hotkeys": ["ctrl+alt+j", "f13"],

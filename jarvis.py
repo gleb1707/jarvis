@@ -17,6 +17,7 @@ MIGRATIONS = {
         "fast_model": "haiku", "smart_model": "sonnet"},
     6: {"whisper_model": "small.en", "stt_beam": 4},
     7: {"stt_beam": 2},
+    8: {"stt_engine": "parakeet"},
     3: {"homework_url": "https://learn.cga.school/courses/2e7224bbb5d14963842d267ad8e612e6/assignments"},
 }
 if CFG.get("_migrated", 1) < max(MIGRATIONS):
@@ -567,7 +568,62 @@ class Ears:
         self.load_wake()
         return "Done. I'll only wake up for your voice now. Say listen to anyone if you want to turn that off."
 
+    PK_NAME = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+    PK_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/" + PK_NAME + ".tar.bz2"
+
+    def load_parakeet(self):
+        """NVIDIA Parakeet via sherpa-onnx: much more accurate than small Whisper and fast on CPU. No VPN needed."""
+        import tarfile
+        root = os.path.join(planner.DATA, "models")
+        d = os.path.join(root, self.PK_NAME)
+        enc = os.path.join(d, "encoder.int8.onnx")
+        t = time.time()
+        if not os.path.exists(enc):
+            os.makedirs(root, exist_ok=True)
+            part = os.path.join(root, self.PK_NAME + ".tar.bz2.part")
+            print("downloading Parakeet speech model (~480 MB, one time)...")
+            r = requests.get(self.PK_URL, stream=True, timeout=30)
+            r.raise_for_status()
+            total, got, shown = int(r.headers.get("content-length", 0)), 0, 0
+            with open(part, "wb") as f:
+                for ch in r.iter_content(1 << 20):
+                    f.write(ch)
+                    got += len(ch)
+                    if total and got * 10 // total > shown:
+                        shown = got * 10 // total
+                        print(f"  parakeet download {shown * 10}%")
+            with tarfile.open(part, "r:bz2") as tf:
+                try:
+                    tf.extractall(root, filter="data")
+                except TypeError:
+                    tf.extractall(root)
+            os.remove(part)
+        import sherpa_onnx
+        self.pk = sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=enc, decoder=os.path.join(d, "decoder.int8.onnx"), joiner=os.path.join(d, "joiner.int8.onnx"),
+            tokens=os.path.join(d, "tokens.txt"), model_type="nemo_transducer", decoding_method="greedy_search",
+            num_threads=CFG.get("stt_threads", min(8, os.cpu_count() or 4)))
+        print(f"parakeet ready in {time.time() - t:.1f}s")
+
     def load_stt(self):
+        self.pk = None
+        if CFG.get("stt_engine", "parakeet") == "parakeet":
+            def pk():
+                try:
+                    self.load_parakeet()
+                except Exception as e:
+                    print("parakeet unavailable, using whisper:", repr(e)[:200])
+                    if self.stt is None:
+                        self.load_whisper()
+                finally:
+                    self.stt_ready.set()
+            local = os.path.exists(os.path.join(planner.DATA, "models", self.PK_NAME, "encoder.int8.onnx"))
+            if local:
+                return pk()
+            threading.Thread(target=pk, daemon=True).start()
+        self.load_whisper()
+
+    def load_whisper(self):
         want = CFG["whisper_model"]
         t = time.time()
         for name in [want] + [m for m in ("small.en", "distil-small.en", "base.en", "small", "base") if m != want]:
@@ -728,8 +784,41 @@ class Ears:
         out = (j.get("text") or "").strip()
         return self.judge(segs or [(0, 0)], out) if out else ""
 
+    def deepgram(self, audio):
+        import io, wave
+        b = io.BytesIO()
+        with wave.open(b, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes((audio * 32767).clip(-32768, 32767).astype("int16").tobytes())
+        params = {"model": CFG.get("deepgram_model", "nova-3"), "smart_format": "true",
+                  "language": CFG.get("language") or "en"}
+        if (CFG.get("extra_words") or "").strip():
+            params["keyterm"] = [w.strip() for w in CFG["extra_words"].split(",") if w.strip()][:20]
+        r = requests.post("https://api.deepgram.com/v1/listen", params=params, data=b.getvalue(), timeout=8,
+                          headers={"Authorization": "Token " + CFG["deepgram_api_key"].strip(),
+                                   "Content-Type": "audio/wav"})
+        if r.status_code != 200:
+            raise RuntimeError(f"deepgram {r.status_code}: {r.text[:150]}")
+        alt = r.json()["results"]["channels"][0]["alternatives"][0]
+        out = (alt.get("transcript") or "").strip()
+        if alt.get("confidence", 1) < CFG.get("deepgram_min_confidence", 0.5):
+            print(f"ignored unsure hearing (deepgram conf {alt.get('confidence'):.2f}): {out}")
+            return ""
+        return out
+
     def text(self, audio):
         audio = self.clean_audio(audio)
+        if (CFG.get("deepgram_api_key") or "").strip() and time.time() > getattr(self, "dg_off_until", 0):
+            t = time.time()
+            try:
+                out = self.deepgram(audio)
+                print(f"deepgram heard in {time.time() - t:.2f}s")
+                return out
+            except Exception as e:
+                print("deepgram failed, using local:", repr(e)[:200])
+                self.dg_off_until = time.time() + 60
         try:
             self.save_wav(os.path.join(planner.DATA, "last_heard.wav"), (audio * 32767).clip(-32768, 32767))
             raw_peak = float(abs(audio).max()) if len(audio) else 0
@@ -745,7 +834,19 @@ class Ears:
             except Exception as e:
                 print("groq failed, using local speech model:", repr(e)[:200])
                 self.groq_off_until = time.time() + 60
-        if not self.stt_ready.wait(120) or not self.stt:
+        if getattr(self, "pk", None) is None and not self.stt_ready.is_set():
+            self.stt_ready.wait(120)
+        if getattr(self, "pk", None) is not None:
+            t = time.time()
+            st = self.pk.create_stream()
+            st.accept_waveform(16000, audio)
+            self.pk.decode_stream(st)
+            out = st.result.text.strip()
+            print(f"parakeet heard in {time.time() - t:.2f}s")
+            if float(self.np.sqrt((audio * audio).mean())) < 0.004:
+                return ""
+            return "" if out.lower().strip(" .!?") in ("", "you", "thank you", "bye", "mm", "hmm", "uh") else out
+        if not self.stt:
             return ""
         hint = (CFG.get("extra_words", "") or "").strip() or None
         segs, _ = self.stt.transcribe(audio, language=CFG["language"] or None, beam_size=CFG.get("stt_beam", 2),
