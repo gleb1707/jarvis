@@ -932,6 +932,47 @@ def server():
 BUSY = {"v": False}
 
 
+def parse_hotkey(h):
+    mods, vk = 0x4000, None
+    for part in h.lower().replace(" ", "").split("+"):
+        if part in ("ctrl", "control"):
+            mods |= 2
+        elif part == "alt":
+            mods |= 1
+        elif part == "shift":
+            mods |= 4
+        elif part in ("win", "windows"):
+            mods |= 8
+        elif re.fullmatch(r"f([1-9]|1[0-9]|2[0-4])", part):
+            vk = 0x6F + int(part[1:])
+        elif part == "space":
+            vk = 0x20
+        elif len(part) == 1 and part.isalnum():
+            vk = ord(part.upper())
+    return mods, vk
+
+
+def hotkeys(on_press):
+    """Global shortcuts (work in any app) that make Jarvis listen, like holding Siri's button."""
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    ok = []
+    for i, h in enumerate(CFG.get("hotkeys", ["ctrl+alt+j", "f13"])):
+        mods, vk = parse_hotkey(h)
+        if vk and u.RegisterHotKey(None, i + 1, mods, vk):
+            ok.append(h)
+        else:
+            print("couldn't register hotkey (taken by another app?):", h)
+    print("hotkeys:", ok)
+    msg = wintypes.MSG()
+    while u.GetMessageW(ctypes.byref(msg), None, 0, 0) != 0:
+        if msg.message == 0x0312:
+            on_press()
+
+
 def auto_update(ui):
     import updater
     first = True
@@ -1264,6 +1305,7 @@ def main():
     print("tray available:", QSystemTrayIcon.isSystemTrayAvailable(), "visible:", tray.isVisible())
     threading.Thread(target=server, daemon=True).start()
     threading.Thread(target=worker, args=(UI(h),), daemon=True).start()
+    threading.Thread(target=hotkeys, args=(click,), daemon=True).start()
     sys.exit(app.exec_())
 
 

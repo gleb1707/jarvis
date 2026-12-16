@@ -31,6 +31,7 @@
   "screen_audio": "strict",
   "voice_lock": true,
   "mic_device": "",
+  "hotkeys": ["ctrl+alt+j", "f13"],
   "verifier_threshold": 0.3,
   "language": "en",
   "whisper_model": "small.en",
